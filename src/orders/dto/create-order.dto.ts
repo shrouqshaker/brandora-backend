@@ -10,10 +10,11 @@ import {
   Max,
   MaxLength,
   Min,
+  Matches,
   ValidateNested,
 } from 'class-validator';
 
-/** Ids and a quantity only. Names and prices always come from the database. */
+/** Prices are decimal strings, never floating point JSON numbers. */
 export class OrderItemDto {
   @IsUUID()
   productId!: string;
@@ -25,6 +26,11 @@ export class OrderItemDto {
   @Min(1)
   @Max(100)
   quantity!: number;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^(0|[1-9]\d{0,9})(\.\d{1,2})?$/)
+  customUnitPrice?: string | null;
 }
 
 export class CreateOrderDto {

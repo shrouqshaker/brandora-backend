@@ -488,6 +488,7 @@ model Order {
   /// The customer message the order was made from. Unique: one order per message.
   sourceMessageId  String       @unique @db.Uuid
   status           OrderStatus  @default(PENDING_APPROVAL)
+  version          Int          @default(0)
   currency         String       @default("EGP") @db.VarChar(3)
   subtotal         Decimal      @db.Decimal(12, 2)
   total            Decimal      @db.Decimal(12, 2)
@@ -510,20 +511,22 @@ model Order {
 
 /// One line of an order: a copy (snapshot) of the product as it was then.
 model OrderItem {
-  id              String  @id @default(uuid()) @db.Uuid
-  businessId      String  @db.Uuid
-  orderId         String  @db.Uuid
-  order           Order   @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict, onUpdate: Restrict)
+  id               String   @id @default(uuid()) @db.Uuid
+  businessId       String   @db.Uuid
+  orderId          String   @db.Uuid
+  order            Order    @relation(fields: [businessId, orderId], references: [businessId, id], onDelete: Restrict, onUpdate: Restrict)
   /// 1, 2, 3...: the order the owner listed the lines in.
-  position        Int
+  position         Int
   /// Plain ids, no foreign key: changing or removing a product never breaks old orders.
-  productId       String  @db.Uuid
-  variantId       String  @db.Uuid
-  productName     String  @db.VarChar(200)
-  selectedOptions Json    @default("{}") @db.JsonB
-  unitPrice       Decimal @db.Decimal(12, 2)
-  quantity        Int
-  lineTotal       Decimal @db.Decimal(12, 2)
+  productId        String   @db.Uuid
+  variantId        String   @db.Uuid
+  productName      String   @db.VarChar(200)
+  selectedOptions  Json     @default("{}") @db.JsonB
+  unitPrice        Decimal  @db.Decimal(12, 2)
+  catalogUnitPrice Decimal? @db.Decimal(12, 2)
+  isCustomPrice    Boolean  @default(false)
+  quantity         Int
+  lineTotal        Decimal  @db.Decimal(12, 2)
 
   @@unique([orderId, position])
   @@index([businessId, orderId])

@@ -9,7 +9,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from '../products/products.service';
 import { VariantsService } from '../variants/variants.service';
 import { WhatsAppSenderService } from '../whatsapp/whatsapp-sender.service';
-import { CreateOrderDto } from './dto/create-order.dto';
+import { EditOrderDto } from './dto/edit-order.dto';
+import { CreateOrderDto, OrderItemDto } from './dto/create-order.dto';
 import { ListOrdersDto } from './dto/list-orders.dto';
 import {
   confirmationText,
@@ -32,8 +33,8 @@ export class OrdersService {
   ) {}
 
   /**
-   * A PENDING_APPROVAL order from a customer message. Names and prices are
-   * read from the database here; the request only says "which and how many".
+   * A PENDING_APPROVAL order from a customer message. Names and catalog prices are
+   * read from the database; the owner may explicitly override a selling price.
    * Stock is checked (a warning), not taken: that happens on approve.
    */
   async create(
@@ -57,53 +58,10 @@ export class OrdersService {
       );
     const existing = await this.findBySource(businessId, dto.sourceMessageId);
     if (existing) return { order: existing, created: false };
-    if (new Set(dto.items.map((i) => i.variantId)).size !== dto.items.length)
-      throw new AppHttpException(
-        ErrorCode.VALIDATION_ERROR,
-        HttpStatus.BAD_REQUEST,
-        'Each variant can appear only once in an order',
-      );
-
-    let subtotal = new Prisma.Decimal(0);
-    let lowStock = false;
-    const lines: Prisma.OrderItemCreateWithoutOrderInput[] = [];
-    for (const [index, item] of dto.items.entries()) {
-      // ProductsService / VariantsService: 404 if not in THIS business.
-      const product = await this.products.get(businessId, item.productId);
-      const variant = await this.variants.get(
-        businessId,
-        item.productId,
-        item.variantId,
-      );
-      if (
-        !product.isActive ||
-        !variant.isActive ||
-        variant.effectivePrice === null
-      )
-        throw new AppHttpException(
-          ErrorCode.ORDER_ITEM_UNAVAILABLE,
-          HttpStatus.CONFLICT,
-          'A product in the order is inactive or has no price',
-        );
-      if (
-        variant.trackInventory &&
-        (variant.stockQuantity ?? 0) < item.quantity
-      )
-        lowStock = true;
-      const unitPrice = new Prisma.Decimal(variant.effectivePrice);
-      const lineTotal = unitPrice.mul(item.quantity);
-      subtotal = subtotal.add(lineTotal);
-      lines.push({
-        position: index + 1,
-        productId: item.productId,
-        variantId: item.variantId,
-        productName: product.name,
-        selectedOptions: variant.optionValues ?? {},
-        unitPrice,
-        quantity: item.quantity,
-        lineTotal,
-      });
-    }
+    const { lines, subtotal, lowStock } = await this.prepareItems(
+      businessId,
+      dto.items,
+    );
 
     try {
       const order = await this.prisma.order.create({
@@ -140,6 +98,134 @@ export class OrdersService {
       if (!first) throw error;
       return { order: first, created: false };
     }
+  }
+
+  private async prepareItems(
+    businessId: string,
+    items: OrderItemDto[],
+    existing: {
+      productId: string;
+      variantId: string;
+      isCustomPrice: boolean;
+      unitPrice: Prisma.Decimal;
+    }[] = [],
+  ) {
+    if (new Set(items.map((i) => i.variantId)).size !== items.length)
+      throw new AppHttpException(
+        ErrorCode.VALIDATION_ERROR,
+        HttpStatus.BAD_REQUEST,
+        'Each variant can appear only once in an order',
+      );
+
+    let subtotal = new Prisma.Decimal(0);
+    let lowStock = false;
+    const lines: Prisma.OrderItemCreateWithoutOrderInput[] = [];
+    for (const [index, item] of items.entries()) {
+      // ProductsService / VariantsService: 404 if not in THIS business.
+      const product = await this.products.get(businessId, item.productId);
+      const variant = await this.variants.get(
+        businessId,
+        item.productId,
+        item.variantId,
+      );
+      if (
+        !product.isActive ||
+        !variant.isActive ||
+        variant.effectivePrice === null
+      )
+        throw new AppHttpException(
+          ErrorCode.ORDER_ITEM_UNAVAILABLE,
+          HttpStatus.CONFLICT,
+          'A product in the order is inactive or has no price',
+        );
+      if (
+        variant.trackInventory &&
+        (variant.stockQuantity ?? 0) < item.quantity
+      )
+        lowStock = true;
+      const catalogUnitPrice = new Prisma.Decimal(variant.effectivePrice);
+      const previous = existing.find(
+        (line) =>
+          line.variantId === item.variantId &&
+          line.productId === item.productId,
+      );
+      const custom =
+        item.customUnitPrice === undefined
+          ? previous?.isCustomPrice
+            ? previous.unitPrice.toFixed(2)
+            : null
+          : item.customUnitPrice;
+      const isCustomPrice = custom !== null;
+      const unitPrice =
+        custom === null ? catalogUnitPrice : new Prisma.Decimal(custom);
+      const lineTotal = unitPrice.mul(item.quantity);
+      subtotal = subtotal.add(lineTotal);
+      this.checkTotal(subtotal);
+      lines.push({
+        position: index + 1,
+        productId: item.productId,
+        variantId: item.variantId,
+        productName: product.name,
+        selectedOptions: variant.optionValues ?? {},
+        unitPrice,
+        catalogUnitPrice,
+        isCustomPrice,
+        quantity: item.quantity,
+        lineTotal,
+      });
+    }
+
+    return { lines, subtotal, lowStock };
+  }
+
+  private checkTotal(total: Prisma.Decimal) {
+    if (!total.isFinite() || total.isNegative() || total.gt('9999999999.99'))
+      throw new AppHttpException(
+        ErrorCode.VALIDATION_ERROR,
+        HttpStatus.BAD_REQUEST,
+        'Order total exceeds the supported monetary range',
+      );
+  }
+
+  async edit(
+    businessId: string,
+    orderId: string,
+    dto: EditOrderDto,
+  ): Promise<OrderView> {
+    return this.prisma.$transaction(async (tx) => {
+      // Acquire the same row lock as approval/rejection before reading or replacing lines.
+      const moved = await tx.order.updateMany({
+        where: {
+          id: orderId,
+          businessId,
+          status: 'PENDING_APPROVAL',
+          version: dto.expectedVersion,
+        },
+        data: { version: { increment: 1 } },
+      });
+      if (!moved.count) throw await this.whyNotPending(tx, businessId, orderId);
+      const existing = await tx.orderItem.findMany({
+        where: { businessId, orderId },
+      });
+      const { lines, subtotal, lowStock } = await this.prepareItems(
+        businessId,
+        dto.items,
+        existing,
+      );
+      await tx.orderItem.deleteMany({ where: { businessId, orderId } });
+      const order = await tx.order.update({
+        where: { id: orderId },
+        data: {
+          subtotal,
+          total: subtotal,
+          requiresReview: lowStock,
+          reviewReason: lowStock ? 'LOW_STOCK' : null,
+          items: { create: lines },
+        },
+        include: orderInclude,
+      });
+      return orderResponse(order);
+    });
   }
 
   async list(businessId: string, query: ListOrdersDto) {
@@ -185,13 +271,20 @@ export class OrdersService {
     orderId: string,
     userId: string,
     acceptCurrentPrices = false,
+    expectedVersion = 0,
   ): Promise<OrderView & { customerNotification: CustomerNotification }> {
     await this.prisma.$transaction(async (tx) => {
       // Only a pending order can move. Two taps at once: one wins, one gets 409.
       const moved = await tx.order.updateMany({
-        where: { id: orderId, businessId, status: 'PENDING_APPROVAL' },
+        where: {
+          id: orderId,
+          businessId,
+          status: 'PENDING_APPROVAL',
+          version: expectedVersion,
+        },
         data: {
           status: 'IN_PROGRESS',
+          version: { increment: 1 },
           approvedAt: new Date(),
           approvedByUserId: userId,
         },
@@ -207,7 +300,8 @@ export class OrdersService {
       let total = new Prisma.Decimal(0);
       let repriced = false;
       for (const item of items) {
-        const price = await this.priceToday(tx, businessId, item);
+        const catalogPrice = await this.priceToday(tx, businessId, item);
+        const price = item.isCustomPrice ? item.unitPrice : catalogPrice;
         if (!price.equals(item.unitPrice)) {
           if (!acceptCurrentPrices)
             throw new AppHttpException(
@@ -223,6 +317,7 @@ export class OrdersService {
           repriced = true;
         }
         total = total.add(price.mul(item.quantity));
+        this.checkTotal(total);
         // InventoryService, inside OUR transaction. item.id makes it
         // idempotent: the same line is never taken twice. Not enough stock ->
         // 409 INVENTORY_INSUFFICIENT_STOCK and everything above is undone.
@@ -330,6 +425,12 @@ export class OrdersService {
       select: { status: true },
     });
     if (!order) return this.notFound();
+    if (order.status === 'PENDING_APPROVAL')
+      return new AppHttpException(
+        ErrorCode.ORDER_VERSION_CONFLICT,
+        HttpStatus.CONFLICT,
+        'The order changed; reload it and retry with its current version',
+      );
     return new AppHttpException(
       ErrorCode.ORDER_NOT_PENDING,
       HttpStatus.CONFLICT,
