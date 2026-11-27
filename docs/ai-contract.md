@@ -1,5 +1,9 @@
 # Backend ↔ AI contract (final, 22 Nov 2026)
 
+Current Orders extension: see [AI suggestion and owner prefill contracts](orders-lifecycle-and-suggestions.md).
+The existing orderCandidate null value remains a no-update legacy response;
+validated non-null candidates are read-only suggestions, never actual orders.
+
 One page for the agreed contract. Security details and limits are in
 [ai-integration.md](ai-integration.md); what the backend does with each reply
 is in [reply and recovery behavior](ai-integration.md#reply-persistence-handoff-and-recovery). Android never calls the AI and never
@@ -70,8 +74,11 @@ Answer (exactly four keys; anything else is treated as an AI failure):
 }
 ```
 
-`intent` is `INQUIRY`, `PURCHASE_INTENT` or `OTHER`. `CONFIRMED_ORDER` and a
-non-null `orderCandidate` are refused. `PURCHASE_INTENT` is never an order:
+`intent` is `INQUIRY`, `PURCHASE_INTENT` or `OTHER`. `CONFIRMED_ORDER` is refused.
+`orderCandidate: null` remains compatible; a validated non-null candidate is a
+read-only owner suggestion under the [current contract](orders-lifecycle-and-suggestions.md).
+Malformed candidates are discarded without discarding a valid reply.
+`PURCHASE_INTENT` is never an order:
 the owner sees it and makes the order herself
 ([orders-api.md](orders-api.md)). `requiresReview: true` hands the chat to the
 owner after this reply (complaint, not understood, stock problem, anything

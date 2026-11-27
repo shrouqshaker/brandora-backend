@@ -97,15 +97,18 @@ export class MessagesService {
   }
 
   /** An AI or owner message, stored as PENDING before it is sent. */
-  createOutbound(data: {
-    businessId: string;
-    conversationId: string;
-    senderType: 'AI' | 'OWNER';
-    content: string;
-    aiMeta?: Prisma.InputJsonValue;
-    replyToMessageId?: string;
-  }) {
-    return this.prisma.$transaction(async (tx) => {
+  createOutbound(
+    data: {
+      businessId: string;
+      conversationId: string;
+      senderType: 'AI' | 'OWNER';
+      content: string;
+      aiMeta?: Prisma.InputJsonValue;
+      replyToMessageId?: string;
+    },
+    transaction?: Prisma.TransactionClient,
+  ) {
+    const save = async (tx: Prisma.TransactionClient) => {
       const message = await tx.message.create({
         data: { ...data, status: PENDING },
         select: messageSelect,
@@ -120,7 +123,8 @@ export class MessagesService {
         false,
       );
       return message;
-    });
+    };
+    return transaction ? save(transaction) : this.prisma.$transaction(save);
   }
 
   /**

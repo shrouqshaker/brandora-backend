@@ -40,7 +40,7 @@ describe('Orders pricing, edits and approval safety', () => {
     authSession: { findUnique: jest.fn() },
     businessMember: { findUnique: jest.fn() },
     message: { findFirst: jest.fn() },
-    conversation: { updateMany: jest.fn() },
+    conversation: { updateMany: jest.fn(), findFirst: jest.fn() },
     order: {
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -58,8 +58,8 @@ describe('Orders pricing, edits and approval safety', () => {
   };
   const products = { get: jest.fn() },
     variants = { get: jest.fn() };
-  const inventory = { deductForOrder: jest.fn() },
-    sender = { send: jest.fn() };
+  const inventory = { deductForOrder: jest.fn(), restoreForOrder: jest.fn() },
+    sender = { send: jest.fn(), enqueue: jest.fn(), deliver: jest.fn() };
   const lines = (items: any[]) =>
     items.map((line, i) => ({
       ...line,
@@ -267,6 +267,8 @@ describe('Orders pricing, edits and approval safety', () => {
       },
     );
     sender.send.mockResolvedValue({ status: 'SENT' });
+    sender.enqueue.mockResolvedValue({ id: 'queued' });
+    sender.deliver.mockResolvedValue({ status: 'SENT' });
   });
   const edit = (items = [input()], expectedVersion = 0) =>
     service.edit(biz, id, { items, expectedVersion });
@@ -555,6 +557,107 @@ describe('Orders pricing, edits and approval safety', () => {
     expect(stale.body.code).toBe('ORDER_VERSION_CONFLICT');
     expect((await approve({ expectedVersion: null })).status).toBe(400);
     expect(stock).toBe(20);
+  });
+  it('completes without another deduction and records the owner and timestamp', async () => {
+    await service.approve(biz, id, user);
+    const result = await service.complete(biz, id, user);
+    expect(result.status).toBe('COMPLETED');
+    expect(result.completedByUserId).toBe(user);
+    expect(result.completedAt).toBeInstanceOf(Date);
+    expect(inventory.deductForOrder).toHaveBeenCalledTimes(1);
+    expect(inventory.restoreForOrder).not.toHaveBeenCalled();
+  });
+  it('cancels only after explicit confirmation and calls restoration in the same transaction', async () => {
+    await service.approve(biz, id, user);
+    await expect(
+      service.cancel(biz, id, user, { confirmRestock: false }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    const result = await service.cancel(biz, id, user, {
+      confirmRestock: true,
+      reason: 'Owner confirmed resale',
+    });
+    expect(result.status).toBe('CANCELLED');
+    expect(result.cancelledByUserId).toBe(user);
+    expect(inventory.restoreForOrder).toHaveBeenCalledWith(
+      root,
+      { businessId: biz, productId, id: variantId },
+      2,
+      'line-0',
+    );
+  });
+  it.each(['complete', 'cancel'] as const)(
+    'rejects repeated %s and queues only the winning transition',
+    async (operation) => {
+      await service.approve(biz, id, user);
+      const invoke = () =>
+        operation === 'complete'
+          ? service.complete(biz, id, user)
+          : service.cancel(biz, id, user, { confirmRestock: true });
+      const outcomes = await Promise.allSettled([invoke(), invoke()]);
+      expect(outcomes.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(sender.enqueue).toHaveBeenCalledTimes(2); // approval plus one terminal event
+    },
+  );
+  it('rolls back a cancellation when restoration is incompatible', async () => {
+    await service.approve(biz, id, user);
+    inventory.restoreForOrder.mockRejectedValue(
+      new AppHttpException(ErrorCode.INVENTORY_CONFLICT, 409, 'incompatible'),
+    );
+    await expect(
+      service.cancel(biz, id, user, { confirmRestock: true }),
+    ).rejects.toMatchObject({ code: 'INVENTORY_CONFLICT' });
+    expect(row!.status).toBe('IN_PROGRESS');
+    expect(sender.enqueue).toHaveBeenCalledTimes(1);
+  });
+  it('preserves the committed state and pending message when delivery throws', async () => {
+    sender.deliver.mockRejectedValue(new Error('synthetic delivery failure'));
+    const result = await service.approve(biz, id, user);
+    expect(result.status).toBe('IN_PROGRESS');
+    expect(result.customerNotification).toBe('PENDING');
+    expect(stock).toBe(18);
+  });
+  it('returns FAILED without undoing the committed order', async () => {
+    sender.deliver.mockResolvedValue({ status: 'FAILED' });
+    expect((await service.approve(biz, id, user)).customerNotification).toBe(
+      'FAILED',
+    );
+    expect(row!.status).toBe('IN_PROGRESS');
+  });
+  it('outbound persistence failure rolls back the approval and deduction', async () => {
+    sender.enqueue.mockRejectedValue(
+      new Error('synthetic persistence failure'),
+    );
+    await expect(service.approve(biz, id, user)).rejects.toThrow(
+      'synthetic persistence failure',
+    );
+    expect(row!.status).toBe('PENDING_APPROVAL');
+    expect(stock).toBe(20);
+    expect(sender.deliver).not.toHaveBeenCalled();
+  });
+  it.each(['complete', 'cancel'] as const)(
+    'terminal operations hide foreign orders (%s)',
+    async (operation) => {
+      const promise =
+        operation === 'complete'
+          ? service.complete(second, id, user)
+          : service.cancel(second, id, user, { confirmRestock: true });
+      await expect(promise).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND' });
+      expect(inventory.restoreForOrder).not.toHaveBeenCalled();
+    },
+  );
+  it('cancel HTTP requires the literal confirmation true', async () => {
+    for (const body of [
+      {},
+      { confirmRestock: false },
+      { confirmRestock: 'true' },
+    ]) {
+      const result = await request(app.getHttpServer())
+        .post(`${url}/cancel`)
+        .set('Authorization', `Bearer ${token}`)
+        .send(body);
+      expect(result.status).toBe(400);
+    }
+    expect(root.$transaction).not.toHaveBeenCalled();
   });
   it.each(['none', 'member', 'foreign', 'revoked'])(
     'rejects unauthorized HTTP writes before Orders persistence (%s)',

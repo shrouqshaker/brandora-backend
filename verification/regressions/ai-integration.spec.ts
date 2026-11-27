@@ -472,7 +472,6 @@ describe('Backend AI integration: real guards/controllers, synthetic persistence
   });
   it.each([
     { ...response, price: '9.00' },
-    { ...response, orderCandidate: { sourceMessageId: messageId } },
     { ...response, intent: 'CONFIRMED_ORDER' },
     { ...response, intent: ['INQUIRY'] },
   ])(

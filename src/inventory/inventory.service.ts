@@ -270,16 +270,29 @@ export class InventoryService {
             .filter((m) => m.type === InventoryMovementType.ORDER_CANCELLED)
             .map((m) => m.referenceId),
         );
-        if (
-          orders.some(
+        const outstanding = orders
+          .filter(
             (m) =>
               m.type === InventoryMovementType.ORDER_APPROVED &&
+              m.quantityDelta < 0 &&
               !restored.has(m.referenceId),
           )
+          .map((m) => m.referenceId)
+          .filter((id): id is string => id !== null);
+        if (
+          outstanding.length &&
+          (await tx.orderItem.findFirst({
+            where: {
+              businessId: scope.businessId,
+              id: { in: outstanding },
+              order: { businessId: scope.businessId, status: 'IN_PROGRESS' },
+            },
+            select: { id: true },
+          }))
         )
           this.fail(
             ErrorCode.INVENTORY_CONFLICT,
-            'Restore outstanding order deductions before changing tracking',
+            'Resolve in-progress order deductions before changing tracking',
           );
       }
       if (reference) {
@@ -382,25 +395,62 @@ export class InventoryService {
         ErrorCode.INVENTORY_CONFLICT,
         'Order line belongs to another variant',
       );
-    if (restoring && (!deduction || deduction.requestedQuantity !== quantity))
+    if (restoring && !deduction)
+      return {
+        changed: false,
+        quantityBefore: variant.stockQuantity,
+        quantityAfter: variant.stockQuantity,
+        quantityDelta: 0,
+        movementId: null,
+      };
+    if (restoring && deduction!.requestedQuantity !== quantity)
       this.fail(
         ErrorCode.INVENTORY_CONFLICT,
         'Matching deduction required before restoration',
       );
     if (!restoring && (!parent.isActive || !variant.isActive))
       this.fail(ErrorCode.INVENTORY_INACTIVE, 'Inactive stock cannot be sold');
-    if (restoring && deduction!.trackingAfter !== variant.trackInventory)
+    const deducted = restoring ? -deduction!.quantityDelta : 0;
+    if (
+      restoring &&
+      (deducted < 0 ||
+        (deduction!.trackingAfter && deducted !== quantity) ||
+        (deducted > 0 &&
+          (!deduction!.trackingAfter ||
+            deducted !== quantity ||
+            !variant.trackInventory ||
+            !Number.isInteger(variant.stockQuantity) ||
+            variant.stockQuantity! < 0)))
+    )
       this.fail(
         ErrorCode.INVENTORY_CONFLICT,
         'Tracking changed since deduction; reconcile before restoring',
       );
-    const after = variant.trackInventory
-      ? variant.stockQuantity! + (restoring ? quantity : -quantity)
-      : null;
+    if (restoring && deducted === 0)
+      return {
+        changed: false,
+        quantityBefore: variant.stockQuantity,
+        quantityAfter: variant.stockQuantity,
+        quantityDelta: 0,
+        movementId: null,
+      };
+    // Historical movement delta decides what was taken, never today's tracking flag.
+    const after = restoring
+      ? deducted > 0
+        ? variant.stockQuantity! + deducted
+        : variant.stockQuantity
+      : variant.trackInventory
+        ? variant.stockQuantity! - quantity
+        : null;
     if (after !== null && after < 0)
       this.fail(
         ErrorCode.INVENTORY_INSUFFICIENT_STOCK,
         'Insufficient variant stock',
+      );
+    if (restoring && after !== null && after > 2147483647)
+      this.fail(
+        ErrorCode.INVENTORY_CONFLICT,
+        'Current stock cannot safely accommodate the original deduction',
       );
     if (after !== null) this.quantity(after);
     return this.persist(

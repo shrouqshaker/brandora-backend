@@ -195,10 +195,15 @@ describe('Variant inventory transaction boundaries', () => {
       quantityDelta: -4,
     });
   });
-  it('restoration requires its original order line and quantity', async () => {
+  it('restoration without an original movement never invents stock', async () => {
     await expect(
       service.restoreForOrder(tx, scope, 2, 'line'),
-    ).rejects.toMatchObject({ code: 'INVENTORY_CONFLICT' });
+    ).resolves.toMatchObject({
+      changed: false,
+      quantityDelta: 0,
+      movementId: null,
+    });
+    expect(tx.productVariant.update).not.toHaveBeenCalled();
   });
   it('untracked orders still create a persistent idempotency audit', async () => {
     tx.productVariant.findFirst.mockResolvedValue({

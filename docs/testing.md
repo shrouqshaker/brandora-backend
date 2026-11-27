@@ -72,6 +72,13 @@ adds migration directory 21 for order revisions and custom-price snapshots.
 The Orders regression suite uses mocked persistence and synthetic transaction
 fixtures; no PostgreSQL migration or real WhatsApp delivery is exercised by it.
 
+The Orders lifecycle/suggestion extension subsequently adds two owner endpoints:
+78 total, 69 protected including internal AI, nine public, 22 models and 22
+migration directories. Its explicit owned-localhost integration runner is
+`node --test verification/orders-lifecycle-postgres.cjs` (requires
+ORDERS_TEST_PG_ROOT and ORDERS_TEST_PG_PORT; verifies the server data directory).
+See [Orders lifecycle and client contracts](orders-lifecycle-and-suggestions.md).
+
 ## Real PostgreSQL verification
 
 Use a dedicated disposable localhost PostgreSQL server/role permitted to create

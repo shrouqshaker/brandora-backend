@@ -1,3 +1,4 @@
+import { OrderCandidate, parseOrderCandidate } from '../ai/ai-response';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { AppHttpException } from '../common/errors/app-http.exception';
 import { isUniqueViolation } from '../common/database/is-unique-violation';
@@ -33,6 +34,10 @@ export const conversationSelect = {
   lastCustomerMessageAt: true,
   purchaseMessageId: true,
   purchaseIntentAt: true,
+  orderSuggestion: true,
+  purchaseRevision: true,
+  purchaseUpdatedAt: true,
+  purchaseUpdateMessageId: true,
   createdAt: true,
   updatedAt: true,
   customer: { select: { id: true, phone: true, name: true } },
@@ -190,10 +195,17 @@ export class ConversationsService {
             take: query.limit,
             skip: query.offset,
           });
-    const items = rows.map(({ messages, ...conversation }) => ({
-      ...conversation,
-      lastMessage: messages[0] ?? null,
-    }));
+    const items = await Promise.all(
+      rows.map(async ({ messages, ...conversation }) => ({
+        ...conversation,
+        orderSuggestion: await this.presentSuggestion(
+          businessId,
+          conversation.orderSuggestion,
+          conversation.purchaseRevision,
+        ),
+        lastMessage: messages[0] ?? null,
+      })),
+    );
     return { pagination: createPagination(query, totalCount), items };
   }
 
@@ -204,7 +216,14 @@ export class ConversationsService {
       select: conversationSelect,
     });
     if (!conversation) throw this.conversationNotFound();
-    return conversation;
+    return {
+      ...conversation,
+      orderSuggestion: await this.presentSuggestion(
+        businessId,
+        conversation.orderSuggestion,
+        conversation.purchaseRevision,
+      ),
+    };
   }
 
   async listMessages(
@@ -269,16 +288,164 @@ export class ConversationsService {
     conversationId: string,
     messageId: string,
     at: Date,
+    candidate?: OrderCandidate,
+    purchaseIntent = true,
   ): Promise<boolean> {
-    const changed = await this.prisma.conversation.updateMany({
-      where: {
-        id: conversationId,
-        businessId,
-        OR: [{ purchaseIntentAt: null }, { purchaseIntentAt: { lt: at } }],
-      },
-      data: { purchaseMessageId: messageId, purchaseIntentAt: at },
+    return this.prisma.$transaction(async (tx) => {
+      // Shared with owner consumption. A persistent watermark survives clears.
+      await tx.$queryRaw`SELECT "id" FROM "Conversation" WHERE "id"=${conversationId}::uuid AND "businessId"=${businessId}::uuid FOR UPDATE`;
+      const conversation = await tx.conversation.findFirst({
+        where: { id: conversationId, businessId },
+      });
+      const source = await tx.message.findFirst({
+        where: {
+          id: messageId,
+          businessId,
+          conversationId,
+          senderType: 'CUSTOMER',
+        },
+        select: { createdAt: true },
+      });
+      if (!conversation || !source) return false;
+      at = source.createdAt;
+      if (
+        conversation.purchaseUpdatedAt &&
+        (conversation.purchaseUpdatedAt > at ||
+          (conversation.purchaseUpdatedAt.getTime() === at.getTime() &&
+            (conversation.purchaseUpdateMessageId ?? '') >= messageId))
+      )
+        return false;
+      if (
+        await tx.order.findFirst({
+          where: { businessId, sourceMessageId: messageId },
+          select: { id: true },
+        })
+      )
+        return false;
+      const parsed =
+        candidate === undefined ? null : parseOrderCandidate(candidate);
+      let suggestion:
+        Prisma.InputJsonValue | typeof Prisma.JsonNull | undefined;
+      if (parsed) {
+        if (parsed.items.length === 0) suggestion = Prisma.JsonNull;
+        else if (await this.resolveSuggestion(tx, businessId, parsed, true))
+          suggestion = {
+            ...parsed,
+            sourceMessageId: messageId,
+          } as unknown as Prisma.InputJsonValue;
+      }
+      const abandoned = parsed?.abandoned === true;
+      const isIntent =
+        purchaseIntent || (!!parsed?.items.length && suggestion !== undefined);
+      await tx.conversation.updateMany({
+        where: { id: conversationId, businessId },
+        data: {
+          purchaseUpdatedAt: at,
+          purchaseUpdateMessageId: messageId,
+          purchaseRevision: { increment: 1 },
+          ...(suggestion !== undefined ? { orderSuggestion: suggestion } : {}),
+          ...(abandoned
+            ? { purchaseMessageId: null, purchaseIntentAt: null }
+            : isIntent
+              ? { purchaseMessageId: messageId, purchaseIntentAt: at }
+              : {}),
+        },
+      });
+      return !abandoned && isIntent;
     });
-    return changed.count === 1;
+  }
+
+  private async presentSuggestion(
+    businessId: string,
+    stored: Prisma.JsonValue | undefined,
+    revision: number,
+  ) {
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored))
+      return null;
+    const { sourceMessageId, ...candidate } = stored;
+    const parsed = parseOrderCandidate(candidate);
+    if (!parsed || !parsed.items.length || typeof sourceMessageId !== 'string')
+      return null;
+    const details = await this.resolveSuggestion(
+      this.prisma,
+      businessId,
+      parsed,
+      false,
+    );
+    return details
+      ? {
+          sourceMessageId,
+          revision,
+          discountRequest: parsed.discountRequest ?? null,
+          discountApproved: false,
+          ...details,
+        }
+      : null;
+  }
+
+  private async resolveSuggestion(
+    db: Prisma.TransactionClient,
+    businessId: string,
+    candidate: OrderCandidate,
+    strict: boolean,
+  ) {
+    const variants = await db.productVariant.findMany({
+      where: {
+        businessId,
+        OR: candidate.items.map((item) => ({
+          id: item.variantId,
+          productId: item.productId,
+        })),
+      },
+      select: {
+        id: true,
+        productId: true,
+        isActive: true,
+        unitPrice: true,
+        optionValues: true,
+        trackInventory: true,
+        stockQuantity: true,
+        product: { select: { name: true, basePrice: true, isActive: true } },
+      },
+    });
+    const items = [];
+    let total = new Prisma.Decimal(0),
+      estimable = true;
+    for (const requested of candidate.items) {
+      const variant = variants.find(
+        (v) =>
+          v.id === requested.variantId && v.productId === requested.productId,
+      );
+      if (!variant) return null; // Missing/foreign resources are never exposed.
+      const price = variant.unitPrice ?? variant.product.basePrice;
+      const available =
+        variant.isActive && variant.product.isActive && price !== null;
+      if (strict && !available) return null;
+      const warnings = !available
+        ? ['ITEM_UNAVAILABLE']
+        : variant.trackInventory &&
+            (variant.stockQuantity ?? 0) < requested.quantity
+          ? ['LOW_STOCK']
+          : [];
+      if (price === null) estimable = false;
+      else total = total.add(price.mul(requested.quantity));
+      items.push({
+        ...requested,
+        productName: variant.product.name,
+        selectedOptions: variant.optionValues,
+        catalogUnitPrice: price?.toFixed(2) ?? null,
+        trackInventory: variant.trackInventory,
+        stockQuantity: variant.stockQuantity,
+        available,
+        warnings,
+      });
+    }
+    if (total.gt('9999999999.99')) return null;
+    return {
+      items,
+      estimatedTotal: estimable ? total.toFixed(2) : null,
+      currency: 'EGP',
+    };
   }
 
   /**

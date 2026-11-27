@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { OrderCandidate } from '../ai/ai-response';
 import { AiService } from '../ai/ai.service';
 import { safeError } from '../common/logging/safe-error';
 import { ConversationsService } from '../conversations/conversations.service';
@@ -136,13 +137,14 @@ export class AiReplyService {
     const { businessId, conversationId } = turn;
     const meta = reply.aiMeta as {
       intent?: string;
+      orderCandidate?: OrderCandidate | null;
       requiresReview?: boolean;
       source?: string;
     } | null;
 
     // The customer wants to buy: an alert on the chat, and a notification
     // the first time. She makes the order; nothing is ordered or taken here.
-    if (meta?.intent === 'PURCHASE_INTENT') {
+    if (meta?.intent === 'PURCHASE_INTENT' || meta?.orderCandidate) {
       const asked = await this.prisma.message.findFirstOrThrow({
         where: { id: turn.messageId, businessId },
         select: { createdAt: true },
@@ -152,6 +154,8 @@ export class AiReplyService {
         conversationId,
         turn.messageId,
         asked.createdAt,
+        meta.orderCandidate ?? undefined,
+        meta.intent === 'PURCHASE_INTENT',
       );
       if (isNew)
         await this.notifier

@@ -1,12 +1,14 @@
 # Orders API
 
-**Phase 1 extension:** implemented locally; migration and deployment are not performed by this task. Owner token required on every
+**Orders extension:** implemented locally; migration and deployment are not performed by this task. Owner token required on every
 route (`@AuthScope('params')`); another owner's business or order is 404.
 
 ## Why the owner creates the order (for now)
 
-The AI service is read-only today: Malak's `/v2/ai/respond` always returns
-`orderCandidate: null`, and `src/ai` rejects any candidate. So the flow is:
+The AI service remains read-only. The Backend now accepts validated suggested
+items in orderCandidate; older null responses remain compatible. External AI
+extraction is a separate integration. See the [complete client contract](orders-lifecycle-and-suggestions.md).
+The owner still creates every actual order:
 
 ```text
 customer writes -> AI answers (intent PURCHASE_INTENT -> owner is notified,
@@ -22,12 +24,12 @@ AI remains read-only; this phase adds no AI tools or write permissions.
 
 ## Lifecycle
 
-| Status             | Meaning                                                          |
-| ------------------ | ---------------------------------------------------------------- |
-| `PENDING_APPROVAL` | Made; stock not taken yet                                        |
-| `IN_PROGRESS`      | Approved; stock taken in the same transaction (InventoryService) |
-| `COMPLETED`        | Delivered (after Phase 1)                                        |
-| `CANCELLED`        | Rejected before approval (cancel after approval: after Phase 1)  |
+| Status             | Meaning                                                                    |
+| ------------------ | -------------------------------------------------------------------------- |
+| `PENDING_APPROVAL` | Made; stock not taken yet                                                  |
+| `IN_PROGRESS`      | Approved; stock taken in the same transaction (InventoryService)           |
+| `COMPLETED`        | Delivered; terminal, stock unchanged                                       |
+| `CANCELLED`        | Rejected pending order, or confirmed cancellation after approval; terminal |
 
 `requiresReview` + `reviewReason` (`LOW_STOCK`) are warnings, not statuses.
 
@@ -40,6 +42,8 @@ AI remains read-only; this phase adds no AI tools or write permissions.
 | GET    | `/businesses/:businessId/orders/:orderId`               | –                                           |
 | PATCH  | `/businesses/:businessId/orders/:orderId`               | `{ expectedVersion, items[] }`              |
 | POST   | `/businesses/:businessId/orders/:orderId/approve`       | `{ "acceptCurrentPrices"? }` (boolean)      |
+| POST   | `/businesses/:businessId/orders/:orderId/complete`      | No body; IN_PROGRESS only                   |
+| POST   | `/businesses/:businessId/orders/:orderId/cancel`        | `{confirmRestock:true, reason?}`            |
 | POST   | `/businesses/:businessId/orders/:orderId/reject`        | `{ "reason"? }` (max 500, sent to customer) |
 
 Create body: `sourceMessageId` is a CUSTOMER message of this business; `items`
@@ -91,7 +95,7 @@ undone because of the message.
 
 Errors: `400 VALIDATION_ERROR`, `404 MESSAGE_NOT_FOUND`, `404 PRODUCT_NOT_FOUND`,
 `404 VARIANT_NOT_FOUND`, `404 ORDER_NOT_FOUND`, `409 ORDER_ITEM_UNAVAILABLE`,
-`409 ORDER_NOT_PENDING`, `409 ORDER_PRICE_CHANGED`,
+`409 ORDER_NOT_PENDING`, `409 ORDER_NOT_IN_PROGRESS`, `409 ORDER_PRICE_CHANGED`,
 `409 INVENTORY_INSUFFICIENT_STOCK` (approve: nothing changes, the order stays
 pending), `409 INVENTORY_INACTIVE`.
 
@@ -151,7 +155,8 @@ The column stays nullable for older application writers during rolling upgrades;
 new code always writes it and readers fall back to saved unitPrice when absent.
 Deploy the additive migration before the new application. Older servers cannot
 honor revision checks, so drain old writers before enabling edits. The migration
-has not been applied or rehearsed against a database in this phase.
+was rehearsed over legacy synthetic order data on a newly initialized disposable
+localhost PostgreSQL cluster in the lifecycle phase; it has not been applied to a deployed database.
 
 ## Tests
 

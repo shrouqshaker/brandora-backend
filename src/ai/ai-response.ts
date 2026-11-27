@@ -4,7 +4,13 @@ export interface AiResponse {
   intent: 'INQUIRY' | 'PURCHASE_INTENT' | 'CONFIRMED_ORDER' | 'OTHER';
   reply: string;
   requiresReview: boolean;
-  orderCandidate: null;
+  orderCandidate: OrderCandidate | null;
+}
+
+export interface OrderCandidate {
+  items: { productId: string; variantId: string; quantity: number }[];
+  abandoned?: boolean;
+  discountRequest?: string;
 }
 
 export function object(value: unknown): value is Record<string, unknown> {
@@ -16,8 +22,40 @@ export function identifier(value: unknown): value is string {
   );
 }
 
-// E0-3 fields are preserved. Orders do not exist here, so no candidate or action
-// can be accepted by this read-only integration, regardless of model claims.
+// Suggestions are data for owner review, never commands or actual orders.
+export function parseOrderCandidate(value: unknown): OrderCandidate | null {
+  if (
+    !object(value) ||
+    Object.keys(value).some(
+      (k) => !['items', 'abandoned', 'discountRequest'].includes(k),
+    ) ||
+    !Array.isArray(value.items) ||
+    value.items.length > 50 ||
+    (value.abandoned !== undefined && typeof value.abandoned !== 'boolean') ||
+    (value.discountRequest !== undefined &&
+      (typeof value.discountRequest !== 'string' ||
+        value.discountRequest.length > 500)) ||
+    (value.abandoned === true && value.items.length !== 0)
+  )
+    return null;
+  const seen = new Set<string>();
+  for (const item of value.items) {
+    if (
+      !object(item) ||
+      Object.keys(item).sort().join(',') !== 'productId,quantity,variantId' ||
+      !identifier(item.productId) ||
+      !identifier(item.variantId) ||
+      typeof item.quantity !== 'number' ||
+      !Number.isInteger(item.quantity) ||
+      item.quantity < 1 ||
+      item.quantity > 100 ||
+      seen.has(item.variantId)
+    )
+      return null;
+    seen.add(item.variantId);
+  }
+  return value as unknown as OrderCandidate;
+}
 export function validateAiResponse(value: unknown): AiResponse {
   if (
     !object(value) ||
@@ -28,9 +66,15 @@ export function validateAiResponse(value: unknown): AiResponse {
     typeof value.reply !== 'string' ||
     !value.reply.trim() ||
     Array.from(value.reply).length > 20000 ||
-    typeof value.requiresReview !== 'boolean' ||
-    value.orderCandidate !== null
+    typeof value.requiresReview !== 'boolean'
   )
     throw new Error('Invalid AI response');
-  return value as unknown as AiResponse;
+  const candidate = parseOrderCandidate(value.orderCandidate);
+  return {
+    ...value,
+    orderCandidate: candidate,
+    requiresReview:
+      value.requiresReview ||
+      (value.orderCandidate !== null && candidate === null),
+  } as unknown as AiResponse;
 }

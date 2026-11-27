@@ -1,5 +1,9 @@
 # Customers, Conversations and Messages
 
+Current Orders extension: see [AI suggestion and owner prefill contracts](orders-lifecycle-and-suggestions.md).
+The existing orderCandidate null value remains a no-update legacy response;
+validated non-null candidates are read-only suggestions, never actual orders.
+
 Persistent chat history for WhatsApp customers. Examples were captured from the
 real application (commit `dbda218`) on a disposable local database; IDs and times
 are illustrative. Android-facing details, UX cases and the Postman collection

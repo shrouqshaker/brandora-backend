@@ -24,6 +24,9 @@ export function orderResponse(order: OrderRow) {
     requiresReview: order.requiresReview,
     reviewReason: order.reviewReason,
     approvedAt: order.approvedAt,
+    completedAt: order.completedAt,
+    completedByUserId: order.completedByUserId,
+    cancelledByUserId: order.cancelledByUserId,
     cancelledAt: order.cancelledAt,
     cancelReason: order.cancelReason,
     createdAt: order.createdAt,
@@ -48,6 +51,11 @@ export type OrderView = ReturnType<typeof orderResponse>;
 
 /** The WhatsApp text for the customer, built from the saved order (not the AI). */
 export function confirmationText(order: OrderView): string {
+  if (order.status === 'COMPLETED')
+    return 'تم تسليم طلبك ✅ شكرًا لتعاملك معانا.';
+  if (order.status === 'CANCELLED' && order.approvedAt) {
+    return `تم إلغاء طلبك.${order.cancelReason ? `\nالسبب: ${order.cancelReason}` : ''}`;
+  }
   if (order.status === 'CANCELLED') {
     const reason = order.cancelReason ? `\nالسبب: ${order.cancelReason}` : '';
     return `للأسف مش هنقدر ننفذ طلبك المرة دي.${reason}`;

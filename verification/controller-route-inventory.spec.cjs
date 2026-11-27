@@ -11,10 +11,10 @@ test.each(routes)(
     verifyRoutePolicy(route);
   },
 );
-test('compiled inventory contains 76 routes, 67 protected including internal AI and nine public', () => {
+test('compiled inventory contains 78 routes, 69 protected including internal AI and nine public', () => {
   expect(verifyControllerInventory(routes)).toEqual({
-    routes: 76,
-    protected: 67,
+    routes: 78,
+    protected: 69,
     public: 9,
     mismatches: 0,
   });

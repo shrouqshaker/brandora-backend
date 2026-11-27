@@ -4,6 +4,7 @@ import { AiConversationStore, AiMessage } from '../ai/ai-conversation.store';
 import { AiResponse } from '../ai/ai-response';
 import { AppHttpException } from '../common/errors/app-http.exception';
 import { ErrorCode } from '../common/errors/error-code';
+import { Prisma } from '../generated/prisma/client';
 import { createPagination } from '../common/pagination/pagination';
 import {
   AI_MAX_CUSTOMER_TEXT_CHARACTERS,
@@ -141,16 +142,22 @@ export class ConversationsAiStore extends AiConversationStore {
         intent: response.intent,
         requiresReview: response.requiresReview,
         source: 'ai',
+        orderCandidate:
+          response.orderCandidate as unknown as Prisma.InputJsonValue,
         ...(long ? { truncated: true } : {}),
       },
     });
     // Answer with what is really stored: a repeat returns the first reply.
-    const meta = saved.aiMeta as { intent?: string; requiresReview?: boolean };
+    const meta = saved.aiMeta as {
+      intent?: string;
+      requiresReview?: boolean;
+      orderCandidate?: AiResponse['orderCandidate'];
+    };
     return {
       intent: (meta?.intent ?? 'OTHER') as AiResponse['intent'],
       reply: saved.content,
       requiresReview: meta?.requiresReview === true,
-      orderCandidate: null,
+      orderCandidate: meta?.orderCandidate ?? null,
     };
   }
 }
