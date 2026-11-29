@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { AiResponse } from './ai-response';
 import { unavailable } from './ai-security';
+import { CheckoutResult } from './checkout-contract';
 
 export interface AiMessage {
   businessId: string;
@@ -16,6 +17,12 @@ export interface AiMessage {
 // Integration seam only: the conversations team owns persistence. Its adapter
 // must attest all identities, immutable turn ordering and idempotent reply writes.
 export abstract class AiConversationStore {
+  async confirmCustomerOrder(
+    _message: AiMessage,
+    _args: Record<string, unknown>,
+  ): Promise<CheckoutResult> {
+    throw unavailable('Customer checkout is not available');
+  }
   abstract current(
     businessId: string,
     conversationId: string,

@@ -1,4 +1,4 @@
-# Backend ↔ AI contract (final, 22 Nov 2026)
+# Backend ↔ AI contract (updated 29 Nov 2026)
 
 Current Orders extension: see [AI suggestion and owner prefill contracts](orders-lifecycle-and-suggestions.md).
 The existing orderCandidate null value remains a no-update legacy response;
@@ -6,8 +6,8 @@ validated non-null candidates are read-only suggestions, never actual orders.
 
 One page for the agreed contract. Security details and limits are in
 [ai-integration.md](ai-integration.md); what the backend does with each reply
-is in [reply and recovery behavior](ai-integration.md#reply-persistence-handoff-and-recovery). Android never calls the AI and never
-sends history: the WhatsApp webhook triggers every AI call.
+is in [reply and recovery behavior](ai-integration.md#reply-persistence-handoff-and-recovery). Android uses owner Backend APIs; the normal customer AI flow is triggered
+by the WhatsApp webhook. History is retrieved through signed Backend tools.
 
 ## Implementation alignment requiring owner review
 
@@ -16,21 +16,22 @@ implementation observations do not silently amend that contract:
 
 - The webhook is the normal customer workflow, but the Backend also registers
   owner-authorized `POST /businesses/:businessId/ai/respond`, using persisted
-  conversation/message IDs. Therefore the statement above about every call
-  being webhook-triggered is not an exhaustive description of registered routes.
+  conversation/message IDs. It does not accept arbitrary customer text or grant
+  the AI owner write permissions.
 - `ConversationsAiStore` is the registered persistent adapter. Its history
   `snapshot` hashes the conversation/source-message boundary, not the complete
   history contents or a retained database transaction. The Backend validator
   rejects duplicate CUSTOMER timestamps within a returned page; stronger
   cross-page ambiguity/immutability assertions need owner review and explicit
   acceptance coverage before being claimed as implemented guarantees.
-- The Backend accepts six read tools, including `get_business_info`. The
-  canonical AI consumer's five-tool allowlist and provider-side budgets below
-  remain negotiated/external assertions, not newly verified AI-repository facts.
+- The Backend accepts six read tools, including `get_business_info`. External
+  consumer support and provider-side budgets require verification by the AI
+  developer; this task does not inspect the external repository.
 
 The response-field restrictions, signed context and tenant boundaries below
-remain requirements. No API or integration implementation was changed by this
-documentation review. See [Backend integration behavior](ai-integration.md).
+remain requirements. The current business-info FAQ extension is documented in
+[Business AI integration](business-ai-integration.md); other implementation
+alignment notes above remain separate from it. See [Backend integration behavior](ai-integration.md).
 
 ## 1. Backend → AI: `POST /v2/ai/respond`
 
@@ -63,7 +64,8 @@ Context claims: `iss: brandora-backend`, `aud: brandora-ai-tools-v1`,
 `requestHash` = SHA-256 of the exact body, `iat`, `exp` (60 seconds). The AI
 refuses any difference between the body ids and the claims.
 
-Answer (exactly four keys; anything else is treated as an AI failure):
+Answer (four required keys; optional `orderDraft` / `confirmedOrder` checkout fields
+are defined in [Customer checkout](customer-checkout-ai.md)):
 
 ```json
 {
@@ -74,12 +76,15 @@ Answer (exactly four keys; anything else is treated as an AI failure):
 }
 ```
 
-`intent` is `INQUIRY`, `PURCHASE_INTENT` or `OTHER`. `CONFIRMED_ORDER` is refused.
+`intent` is `INQUIRY`, `PURCHASE_INTENT` or `OTHER`. `CONFIRMED_ORDER` is accepted
+only alongside a validated `confirmedOrder`, then normalized for older consumers.
 `orderCandidate: null` remains compatible; a validated non-null candidate is a
 read-only owner suggestion under the [current contract](orders-lifecycle-and-suggestions.md).
 Malformed candidates are discarded without discarding a valid reply.
 `PURCHASE_INTENT` is never an order:
-the owner sees it and makes the order herself
+the owner sees it and can make the order herself. The separate, validated
+[customer checkout operation](customer-checkout-ai.md) can create a pending order
+after customer confirmation; owner approval remains mandatory
 ([orders-api.md](orders-api.md)). `requiresReview: true` hands the chat to the
 owner after this reply (complaint, not understood, stock problem, anything
 critical: the AI decides).
@@ -90,32 +95,36 @@ Headers: `Authorization: Bearer <BACKEND_SERVICE_TOKEN>` and the same
 `X-AI-Context` it received. Body: `{ "tool": "...", "arguments": { ... } }`.
 Answer: `{ "tool": "<same name>", "data": ... }`, at most 128 KiB.
 
-| Tool                       | Arguments (required; optional)      | `data`                                 |
-| -------------------------- | ----------------------------------- | -------------------------------------- |
-| `get_products`             | –; `limit`, `offset`                | `{ items: Product[], pagination }`     |
-| `get_product_details`      | `productId`                         | `Product`                              |
-| `get_product_variants`     | `productId`; `limit`, `offset`      | `{ items: Variant[], pagination }`     |
-| `get_variant_details`      | `productId`, `variantId`            | `Variant`                              |
-| `get_conversation_history` | `conversationId`; `limit`, `offset` | the history page below                 |
-| `get_business_info`        | –                                   | `{ business, settings, workingHours }` |
+| Tool                       | Arguments (required; optional)      | `data`                                       |
+| -------------------------- | ----------------------------------- | -------------------------------------------- |
+| `get_products`             | –; `limit`, `offset`                | `{ items: Product[], pagination }`           |
+| `get_product_details`      | `productId`                         | `Product`                                    |
+| `get_product_variants`     | `productId`; `limit`, `offset`      | `{ items: Variant[], pagination }`           |
+| `get_variant_details`      | `productId`, `variantId`            | `Variant`                                    |
+| `get_conversation_history` | `conversationId`; `limit`, `offset` | the history page below                       |
+| `get_business_info`        | –                                   | `{ business, settings, workingHours, faqs }` |
 
-`get_business_info` stays for compatibility, scoped to the signed business like
-the others. The AI does not call it today (its `/v2/ai/respond` client allows
-only the five tools above, `CONVERSATION_TOOLS`), so the shape of its answer is
-not part of this contract yet; using it needs an agreed version of this page.
+`get_business_info` is the existing read-only business information tool. Its
+published response now includes profile/description/logo, current customer-facing
+settings and policies, stored working hours, and active FAQs only. It accepts
+exactly `{ "tool": "get_business_info", "arguments": {} }`. See the
+[exact AI and Android business integration contract](business-ai-integration.md)
+for complete JSON examples and nullable-field semantics. The external AI consumer
+must allow this tool and parse this aggregate; external implementation/deployment
+has not been verified by this Backend-only task.
 
 Business scope comes only from the signed context. Refused:
 
-| Request                                                       | Answer |
-| ------------------------------------------------------------- | ------ |
-| No `Authorization`, a wrong token, no or a bad `X-AI-Context` | `401`  |
-| A context for another message, or a message changed since     | `401`  |
-| `conversationId` of another chat                              | `401`  |
-| An unknown tool or any write tool                             | `400`  |
-| `businessId`, a URL or any unknown key in `arguments`         | `400`  |
-| `limit` outside 1-100, `offset` < 0, numbers sent as strings  | `400`  |
-| A `productId` / `variantId` of another business               | `404`  |
-| History that cannot be ordered for sure (see below)           | `503`  |
+| Request                                                                   | Answer |
+| ------------------------------------------------------------------------- | ------ |
+| No `Authorization`, a wrong token, no or a bad `X-AI-Context`             | `401`  |
+| A context for another message, or a message changed since                 | `401`  |
+| `conversationId` of another chat                                          | `401`  |
+| An unknown tool or write operation other than validated customer checkout | `400`  |
+| `businessId`, a URL or any unknown key in `arguments`                     | `400`  |
+| `limit` outside 1-100, `offset` < 0, numbers sent as strings              | `400`  |
+| A `productId` / `variantId` of another business                           | `404`  |
+| History that cannot be ordered for sure (see below)                       | `503`  |
 
 ## 3. Official field names (DTO)
 
@@ -166,6 +175,12 @@ guessed. Shape:
 ```
 
 A row longer than 2000 characters has `content: null`.
+
+History also returns root `orderDraft` (nullable), containing the latest valid
+Backend-priced checkout revision before the source message. The existing
+`purchaseDraft` owner-suggestion state is preserved. A seventh operation,
+`confirm_customer_order`, uses this persisted draft through the same signed
+endpoint. See [complete checkout JSON and validation rules](customer-checkout-ai.md).
 
 ## 5. Tests
 

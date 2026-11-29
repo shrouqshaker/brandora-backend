@@ -14,6 +14,7 @@ import {
 } from '../messages/message-limits';
 import { MessagesService } from '../messages/messages.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { CustomerCheckoutService } from './customer-checkout.service';
 
 /**
  * Reads only from the database, so the AI
@@ -24,6 +25,7 @@ export class ConversationsAiStore extends AiConversationStore {
   constructor(
     private readonly prisma: PrismaService,
     private readonly messages: MessagesService,
+    private readonly checkout: CustomerCheckoutService,
   ) {
     super();
   }
@@ -68,6 +70,49 @@ export class ConversationsAiStore extends AiConversationStore {
   }
 
   async historyBefore(message: AiMessage, limit: number, offset: number) {
+    const state = await this.prisma.conversation.findFirst({
+      where: {
+        id: message.conversationId,
+        businessId: message.businessId,
+        customerId: message.customerId,
+      },
+      select: {
+        orderSuggestion: true,
+        purchaseRevision: true,
+        purchaseUpdatedAt: true,
+        purchaseUpdateMessageId: true,
+        orders: { select: { id: true }, take: 1 },
+      },
+    });
+    const anchor = new Date(message.createdAt);
+    const beforeAnchor =
+      state &&
+      !(state.orders?.length && !state.purchaseUpdatedAt) &&
+      (!state.purchaseUpdatedAt ||
+        state.purchaseUpdatedAt < anchor ||
+        (state.purchaseUpdatedAt.getTime() === anchor.getTime() &&
+          (state.purchaseUpdateMessageId ?? '') < message.messageId));
+    const suggestion = state?.orderSuggestion as {
+      sourceMessageId?: string;
+      items?: { productId: string; variantId: string; quantity: number }[];
+    } | null;
+    // Never reveal a newer draft to an older signed-message context. A null
+    // draft explicitly blocks reconstruction; an empty draft retains its watermark.
+    const purchaseDraft = beforeAnchor
+      ? {
+          revision: state.purchaseRevision,
+          sourceMessageId: suggestion?.sourceMessageId ?? null,
+          items: (suggestion?.items ?? []).map(
+            ({ productId, variantId, quantity }) => ({
+              productId,
+              variantId,
+              quantity,
+            }),
+          ),
+          updatedAt: state.purchaseUpdatedAt?.toISOString() ?? null,
+          updateMessageId: state.purchaseUpdateMessageId,
+        }
+      : null;
     const where = {
       businessId: message.businessId,
       conversationId: message.conversationId,
@@ -95,6 +140,7 @@ export class ConversationsAiStore extends AiConversationStore {
             take: limit,
             skip: offset,
           });
+    const orderDraft = await this.checkout.historyDraft(message);
     return {
       businessId: message.businessId,
       customerId: message.customerId,
@@ -103,11 +149,13 @@ export class ConversationsAiStore extends AiConversationStore {
       beforeMessageCreatedAt: message.createdAt,
       snapshot: createHash('sha256')
         .update(
-          `${message.conversationId}:${message.messageId}:${message.createdAt}`,
+          `${message.conversationId}:${message.messageId}:${message.createdAt}:${state?.purchaseRevision ?? 'unavailable'}:${JSON.stringify(orderDraft)}`,
         )
         .digest('hex'),
       order: 'createdAt_desc_id_desc',
       complete: true,
+      purchaseDraft,
+      orderDraft,
       pagination: createPagination({ limit, offset }, totalCount),
       items: rows.map((row) => ({
         ...row,
@@ -128,36 +176,45 @@ export class ConversationsAiStore extends AiConversationStore {
     response: AiResponse,
   ): Promise<AiResponse> {
     const long = characterCount(response.reply) > MESSAGE_MAX_CHARACTERS;
-    const saved = await this.messages.createAiReply({
-      businessId: message.businessId,
-      conversationId: message.conversationId,
-      replyToMessageId: message.messageId,
-      // One WhatsApp message holds 4096 characters at most.
-      content: long
-        ? Array.from(response.reply)
-            .slice(0, MESSAGE_MAX_CHARACTERS - 1)
-            .join('') + '…'
-        : response.reply,
-      aiMeta: {
-        intent: response.intent,
-        requiresReview: response.requiresReview,
-        source: 'ai',
-        orderCandidate:
-          response.orderCandidate as unknown as Prisma.InputJsonValue,
-        ...(long ? { truncated: true } : {}),
-      },
-    });
+    const saved =
+      response.orderDraft || response.confirmedOrder
+        ? await this.checkout.saveReply(message, response, this.messages)
+        : await this.messages.createAiReply({
+            businessId: message.businessId,
+            conversationId: message.conversationId,
+            replyToMessageId: message.messageId,
+            // One WhatsApp message holds 4096 characters at most.
+            content: long
+              ? Array.from(response.reply)
+                  .slice(0, MESSAGE_MAX_CHARACTERS - 1)
+                  .join('') + '…'
+              : response.reply,
+            aiMeta: {
+              intent: response.intent,
+              requiresReview: response.requiresReview,
+              source: 'ai',
+              orderCandidate:
+                response.orderCandidate as unknown as Prisma.InputJsonValue,
+              ...(long ? { truncated: true } : {}),
+            },
+          });
     // Answer with what is really stored: a repeat returns the first reply.
     const meta = saved.aiMeta as {
       intent?: string;
       requiresReview?: boolean;
       orderCandidate?: AiResponse['orderCandidate'];
+      orderDraft?: AiResponse['orderDraft'];
     };
     return {
       intent: (meta?.intent ?? 'OTHER') as AiResponse['intent'],
       reply: saved.content,
       requiresReview: meta?.requiresReview === true,
       orderCandidate: meta?.orderCandidate ?? null,
+      ...(meta?.orderDraft ? { orderDraft: meta.orderDraft } : {}),
     };
+  }
+
+  confirmCustomerOrder(message: AiMessage, args: Record<string, unknown>) {
+    return this.checkout.confirmOrder(message, args);
   }
 }

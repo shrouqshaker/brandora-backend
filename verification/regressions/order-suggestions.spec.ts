@@ -5,6 +5,7 @@ import {
 import { ConversationsAiStore } from '../../src/conversations/conversations-ai.store';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { MessagesService } from '../../src/messages/messages.service';
+import { CustomerCheckoutService } from '../../src/conversations/customer-checkout.service';
 const productId = '11111111-1111-4111-8111-111111111111';
 const variantId = '22222222-2222-4222-8222-222222222222';
 const item = { productId, variantId, quantity: 3 };
@@ -71,6 +72,7 @@ describe('Read-only AI order suggestion contract', () => {
     const store = new ConversationsAiStore(
       {} as PrismaService,
       messages as unknown as MessagesService,
+      {} as CustomerCheckoutService,
     );
     const message = {
       businessId: productId,

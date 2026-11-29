@@ -1,10 +1,18 @@
 import { isUUID } from 'class-validator';
+import {
+  ConfirmedOrder,
+  OrderDraft,
+  parseConfirmedOrder,
+  parseOrderDraft,
+} from './checkout-contract';
 
 export interface AiResponse {
   intent: 'INQUIRY' | 'PURCHASE_INTENT' | 'CONFIRMED_ORDER' | 'OTHER';
   reply: string;
   requiresReview: boolean;
   orderCandidate: OrderCandidate | null;
+  orderDraft?: OrderDraft | null;
+  confirmedOrder?: ConfirmedOrder | null;
 }
 
 export interface OrderCandidate {
@@ -59,10 +67,27 @@ export function parseOrderCandidate(value: unknown): OrderCandidate | null {
 export function validateAiResponse(value: unknown): AiResponse {
   if (
     !object(value) ||
-    Object.keys(value).sort().join(',') !==
-      'intent,orderCandidate,reply,requiresReview' ||
+    !['intent', 'orderCandidate', 'reply', 'requiresReview'].every(
+      (key) => key in value,
+    ) ||
+    Object.keys(value).some(
+      (key) =>
+        ![
+          'intent',
+          'orderCandidate',
+          'reply',
+          'requiresReview',
+          'orderDraft',
+          'confirmedOrder',
+        ].includes(key),
+    ) ||
     typeof value.intent !== 'string' ||
-    !['INQUIRY', 'PURCHASE_INTENT', 'OTHER'].includes(value.intent) ||
+    ![
+      'INQUIRY',
+      'PURCHASE_INTENT',
+      'OTHER',
+      ...(value.confirmedOrder ? ['CONFIRMED_ORDER'] : []),
+    ].includes(value.intent) ||
     typeof value.reply !== 'string' ||
     !value.reply.trim() ||
     Array.from(value.reply).length > 20000 ||
@@ -70,6 +95,11 @@ export function validateAiResponse(value: unknown): AiResponse {
   )
     throw new Error('Invalid AI response');
   const candidate = parseOrderCandidate(value.orderCandidate);
+  if (
+    (value.orderDraft != null && !parseOrderDraft(value.orderDraft)) ||
+    (value.confirmedOrder != null && !parseConfirmedOrder(value.confirmedOrder))
+  )
+    throw new Error('Invalid AI checkout response');
   return {
     ...value,
     orderCandidate: candidate,

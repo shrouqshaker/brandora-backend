@@ -4,7 +4,7 @@ Brandora Backend is the NestJS API for an owner-managed retail business platform
 It owns authorization, business data, product variants, audited stock, Excel
 imports, customer conversations and owner-approved orders. Android consumes the
 owner API; a separate AI service answers customer messages through signed,
-read-only Backend tools.
+Backend read tools and a validated pending-order checkout operation.
 
 ## Features and stack
 
@@ -16,6 +16,7 @@ read-only Backend tools.
 - Customers/conversations, owner replies/handoff, WhatsApp webhooks/sending and
   persisted AI replies/recovery.
 - Owner order creation, approval/rejection, snapshot pricing and atomic stock deduction.
+- [Customer checkout](docs/customer-checkout-ai.md) with Backend-priced drafts and idempotent pending orders.
 
 TypeScript, NestJS 11, Prisma 7.10.1 and PostgreSQL provide the core. Cloudinary
 hosts product images; Brevo HTTPS delivers recovery email; Meta and the separate
@@ -29,7 +30,7 @@ flowchart LR
     Backend --> DB[PostgreSQL through Prisma]
     Backend --> Providers[Cloudinary and Brevo]
     Backend --> AI[Separate AI service]
-    AI -->|Signed read tools| Backend
+    AI -->|Signed tools and validated checkout| Backend
 ```
 
 ## Local installation

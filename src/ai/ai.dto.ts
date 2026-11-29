@@ -12,6 +12,7 @@ export class AiToolDto {
     'get_variant_details',
     'get_conversation_history',
     'get_business_info',
+    'confirm_customer_order',
   ])
   tool!: string;
   @IsObject() arguments!: Record<string, unknown>;

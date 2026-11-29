@@ -497,6 +497,12 @@ model Order {
   subtotal          Decimal      @db.Decimal(12, 2)
   total             Decimal      @db.Decimal(12, 2)
   notes             String?      @db.VarChar(500)
+  /// Immutable customer checkout contact/address snapshots; null for historical orders.
+  customerName      String?      @db.VarChar(200)
+  customerPhone     String?      @db.VarChar(20)
+  shippingAddress   String?      @db.VarChar(1000)
+  /// Backend-priced draft identity: duplicate confirmation messages create one order.
+  checkoutSnapshot  String?      @unique @db.VarChar(64)
   /// A warning for the owner (e.g. LOW_STOCK), not a status.
   requiresReview    Boolean      @default(false)
   reviewReason      String?      @db.VarChar(100)
