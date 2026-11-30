@@ -402,6 +402,7 @@ test('7. the AI answers from real products and real history, through src/ai', as
   assert.equal(answer.status, 'SENT');
   assert.deepEqual(answer.aiMeta, {
     intent: 'INQUIRY',
+    orderCandidate: null,
     requiresReview: false,
     source: 'ai',
   });
