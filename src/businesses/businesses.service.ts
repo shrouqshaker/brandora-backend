@@ -169,6 +169,16 @@ export class BusinessesService {
     });
   }
 
+  /** Published answers only; the owner's FAQ list also contains private drafts. */
+  async customerFaqs(id: string) {
+    await this.access.business(id);
+    return this.prisma.businessFaq.findMany({
+      where: { businessId: id, isActive: true },
+      select: { id: true, question: true, answer: true, position: true },
+      orderBy: [{ position: 'asc' }, { id: 'asc' }],
+    });
+  }
+
   async putHours(id: string, dto: PutWorkingHoursDto) {
     for (const day of dto.days) {
       if (

@@ -65,6 +65,13 @@ export class WhatsAppSenderService {
     private readonly settings: WhatsAppSettings,
   ) {}
 
+  enqueue(
+    tx: Prisma.TransactionClient,
+    input: Parameters<MessagesService['createOutbound']>[0],
+  ) {
+    return this.messages.createOutbound(input, tx);
+  }
+
   /** A new AI or owner message: store it, then send it. */
   async send(input: {
     businessId: string;

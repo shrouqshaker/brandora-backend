@@ -6,6 +6,7 @@ import { WhatsAppSenderModule } from '../whatsapp/whatsapp-sender.module';
 import { ConversationsController } from './conversations.controller';
 import { ConversationsAiStore } from './conversations-ai.store';
 import { ConversationsService } from './conversations.service';
+import { CustomerCheckoutService } from './customer-checkout.service';
 
 @Module({
   imports: [
@@ -15,7 +16,11 @@ import { ConversationsService } from './conversations.service';
     WhatsAppSenderModule,
   ],
   controllers: [ConversationsController],
-  providers: [ConversationsService, ConversationsAiStore],
+  providers: [
+    ConversationsService,
+    ConversationsAiStore,
+    CustomerCheckoutService,
+  ],
   exports: [ConversationsService, ConversationsAiStore],
 })
 export class ConversationsModule {}

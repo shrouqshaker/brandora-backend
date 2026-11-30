@@ -9,7 +9,9 @@ import { PrismaService } from '../prisma/prisma.service';
 import { ProductsService } from '../products/products.service';
 import { VariantsService } from '../variants/variants.service';
 import { WhatsAppSenderService } from '../whatsapp/whatsapp-sender.service';
-import { CreateOrderDto } from './dto/create-order.dto';
+import { CancelOrderDto } from './dto/cancel-order.dto';
+import { EditOrderDto } from './dto/edit-order.dto';
+import { CreateOrderDto, OrderItemDto } from './dto/create-order.dto';
 import { ListOrdersDto } from './dto/list-orders.dto';
 import {
   confirmationText,
@@ -32,8 +34,8 @@ export class OrdersService {
   ) {}
 
   /**
-   * A PENDING_APPROVAL order from a customer message. Names and prices are
-   * read from the database here; the request only says "which and how many".
+   * A PENDING_APPROVAL order from a customer message. Names and catalog prices are
+   * read from the database; the owner may explicitly override a selling price.
    * Stock is checked (a warning), not taken: that happens on approve.
    */
   async create(
@@ -57,7 +59,94 @@ export class OrdersService {
       );
     const existing = await this.findBySource(businessId, dto.sourceMessageId);
     if (existing) return { order: existing, created: false };
-    if (new Set(dto.items.map((i) => i.variantId)).size !== dto.items.length)
+    const { lines, subtotal, lowStock } = await this.prepareItems(
+      businessId,
+      dto.items,
+    );
+
+    try {
+      const order = await this.prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "Conversation" WHERE "id"=${source.conversationId}::uuid AND "businessId"=${businessId}::uuid FOR UPDATE`;
+        const order = await tx.order.create({
+          data: {
+            businessId,
+            customerId: source.conversation.customerId,
+            conversationId: source.conversationId,
+            sourceMessageId: dto.sourceMessageId,
+            subtotal,
+            total: subtotal,
+            notes: dto.notes ?? null,
+            requiresReview: lowStock,
+            reviewReason: lowStock ? 'LOW_STOCK' : null,
+            createdByUserId: userId,
+            items: { create: lines },
+          },
+          include: orderInclude,
+        });
+        const conversation = await tx.conversation.findFirst({
+          where: { id: source.conversationId, businessId },
+        });
+        if (conversation) {
+          const watermark = conversation.purchaseUpdatedAt;
+          const newer =
+            watermark &&
+            (watermark > source.createdAt ||
+              (watermark.getTime() === source.createdAt.getTime() &&
+                (conversation.purchaseUpdateMessageId ?? '') >
+                  dto.sourceMessageId));
+          const suggestion = conversation.orderSuggestion as {
+            sourceMessageId?: string;
+          } | null;
+          // Never consume a newer suggestion or purchase intent. Keep the watermark
+          // even after clearing, so an old AI retry cannot resurrect this draft.
+          const clearSuggestion =
+            suggestion?.sourceMessageId === dto.sourceMessageId;
+          const clearIntent =
+            conversation.purchaseIntentAt &&
+            (conversation.purchaseIntentAt < source.createdAt ||
+              (conversation.purchaseIntentAt.getTime() ===
+                source.createdAt.getTime() &&
+                (conversation.purchaseMessageId ?? '') <= dto.sourceMessageId));
+          await tx.conversation.updateMany({
+            where: { id: source.conversationId, businessId },
+            data: {
+              ...(clearSuggestion ? { orderSuggestion: Prisma.JsonNull } : {}),
+              ...(clearIntent
+                ? { purchaseMessageId: null, purchaseIntentAt: null }
+                : {}),
+              ...(!newer
+                ? {
+                    purchaseUpdatedAt: source.createdAt,
+                    purchaseUpdateMessageId: dto.sourceMessageId,
+                  }
+                : {}),
+              purchaseRevision: { increment: 1 },
+            },
+          });
+        }
+        return order;
+      });
+      return { order: orderResponse(order), created: true };
+    } catch (error: unknown) {
+      // Two taps at the same moment: the first one won, return its order.
+      if (!isUniqueViolation(error)) throw error;
+      const first = await this.findBySource(businessId, dto.sourceMessageId);
+      if (!first) throw error;
+      return { order: first, created: false };
+    }
+  }
+
+  private async prepareItems(
+    businessId: string,
+    items: OrderItemDto[],
+    existing: {
+      productId: string;
+      variantId: string;
+      isCustomPrice: boolean;
+      unitPrice: Prisma.Decimal;
+    }[] = [],
+  ) {
+    if (new Set(items.map((i) => i.variantId)).size !== items.length)
       throw new AppHttpException(
         ErrorCode.VALIDATION_ERROR,
         HttpStatus.BAD_REQUEST,
@@ -67,7 +156,7 @@ export class OrdersService {
     let subtotal = new Prisma.Decimal(0);
     let lowStock = false;
     const lines: Prisma.OrderItemCreateWithoutOrderInput[] = [];
-    for (const [index, item] of dto.items.entries()) {
+    for (const [index, item] of items.entries()) {
       // ProductsService / VariantsService: 404 if not in THIS business.
       const product = await this.products.get(businessId, item.productId);
       const variant = await this.variants.get(
@@ -90,9 +179,24 @@ export class OrdersService {
         (variant.stockQuantity ?? 0) < item.quantity
       )
         lowStock = true;
-      const unitPrice = new Prisma.Decimal(variant.effectivePrice);
+      const catalogUnitPrice = new Prisma.Decimal(variant.effectivePrice);
+      const previous = existing.find(
+        (line) =>
+          line.variantId === item.variantId &&
+          line.productId === item.productId,
+      );
+      const custom =
+        item.customUnitPrice === undefined
+          ? previous?.isCustomPrice
+            ? previous.unitPrice.toFixed(2)
+            : null
+          : item.customUnitPrice;
+      const isCustomPrice = custom !== null;
+      const unitPrice =
+        custom === null ? catalogUnitPrice : new Prisma.Decimal(custom);
       const lineTotal = unitPrice.mul(item.quantity);
       subtotal = subtotal.add(lineTotal);
+      this.checkTotal(subtotal);
       lines.push({
         position: index + 1,
         productId: item.productId,
@@ -100,46 +204,64 @@ export class OrdersService {
         productName: product.name,
         selectedOptions: variant.optionValues ?? {},
         unitPrice,
+        catalogUnitPrice,
+        isCustomPrice,
         quantity: item.quantity,
         lineTotal,
       });
     }
 
-    try {
-      const order = await this.prisma.order.create({
-        data: {
+    return { lines, subtotal, lowStock };
+  }
+
+  private checkTotal(total: Prisma.Decimal) {
+    if (!total.isFinite() || total.isNegative() || total.gt('9999999999.99'))
+      throw new AppHttpException(
+        ErrorCode.VALIDATION_ERROR,
+        HttpStatus.BAD_REQUEST,
+        'Order total exceeds the supported monetary range',
+      );
+  }
+
+  async edit(
+    businessId: string,
+    orderId: string,
+    dto: EditOrderDto,
+  ): Promise<OrderView> {
+    return this.prisma.$transaction(async (tx) => {
+      // Acquire the same row lock as approval/rejection before reading or replacing lines.
+      const moved = await tx.order.updateMany({
+        where: {
+          id: orderId,
           businessId,
-          customerId: source.conversation.customerId,
-          conversationId: source.conversationId,
-          sourceMessageId: dto.sourceMessageId,
+          status: 'PENDING_APPROVAL',
+          version: dto.expectedVersion,
+        },
+        data: { version: { increment: 1 } },
+      });
+      if (!moved.count) throw await this.whyNotPending(tx, businessId, orderId);
+      const existing = await tx.orderItem.findMany({
+        where: { businessId, orderId },
+      });
+      const { lines, subtotal, lowStock } = await this.prepareItems(
+        businessId,
+        dto.items,
+        existing,
+      );
+      await tx.orderItem.deleteMany({ where: { businessId, orderId } });
+      const order = await tx.order.update({
+        where: { id: orderId },
+        data: {
           subtotal,
           total: subtotal,
-          notes: dto.notes ?? null,
           requiresReview: lowStock,
           reviewReason: lowStock ? 'LOW_STOCK' : null,
-          createdByUserId: userId,
           items: { create: lines },
         },
         include: orderInclude,
       });
-      // The chat's purchase alert is handled: the order is made from the
-      // message it points to, or from a newer one.
-      await this.prisma.conversation.updateMany({
-        where: {
-          id: source.conversationId,
-          businessId,
-          purchaseIntentAt: { lte: source.createdAt },
-        },
-        data: { purchaseMessageId: null, purchaseIntentAt: null },
-      });
-      return { order: orderResponse(order), created: true };
-    } catch (error: unknown) {
-      // Two taps at the same moment: the first one won, return its order.
-      if (!isUniqueViolation(error)) throw error;
-      const first = await this.findBySource(businessId, dto.sourceMessageId);
-      if (!first) throw error;
-      return { order: first, created: false };
-    }
+      return orderResponse(order);
+    });
   }
 
   async list(businessId: string, query: ListOrdersDto) {
@@ -185,13 +307,20 @@ export class OrdersService {
     orderId: string,
     userId: string,
     acceptCurrentPrices = false,
+    expectedVersion = 0,
   ): Promise<OrderView & { customerNotification: CustomerNotification }> {
-    await this.prisma.$transaction(async (tx) => {
+    const decision = await this.prisma.$transaction(async (tx) => {
       // Only a pending order can move. Two taps at once: one wins, one gets 409.
       const moved = await tx.order.updateMany({
-        where: { id: orderId, businessId, status: 'PENDING_APPROVAL' },
+        where: {
+          id: orderId,
+          businessId,
+          status: 'PENDING_APPROVAL',
+          version: expectedVersion,
+        },
         data: {
           status: 'IN_PROGRESS',
+          version: { increment: 1 },
           approvedAt: new Date(),
           approvedByUserId: userId,
         },
@@ -207,7 +336,8 @@ export class OrdersService {
       let total = new Prisma.Decimal(0);
       let repriced = false;
       for (const item of items) {
-        const price = await this.priceToday(tx, businessId, item);
+        const catalogPrice = await this.priceToday(tx, businessId, item);
+        const price = item.isCustomPrice ? item.unitPrice : catalogPrice;
         if (!price.equals(item.unitPrice)) {
           if (!acceptCurrentPrices)
             throw new AppHttpException(
@@ -223,6 +353,7 @@ export class OrdersService {
           repriced = true;
         }
         total = total.add(price.mul(item.quantity));
+        this.checkTotal(total);
         // InventoryService, inside OUR transaction. item.id makes it
         // idempotent: the same line is never taken twice. Not enough stock ->
         // 409 INVENTORY_INSUFFICIENT_STOCK and everything above is undone.
@@ -238,12 +369,13 @@ export class OrdersService {
           where: { id: orderId },
           data: { subtotal: total, total },
         });
+      const saved = await tx.order.findFirst({
+        where: { id: orderId, businessId },
+        include: orderInclude,
+      });
+      return this.queueDecision(tx, businessId, orderResponse(saved!));
     });
-    // After the commit: the customer hears "confirmed" only when it is true.
-    return this.tellCustomer(
-      businessId,
-      await this.getOne(businessId, orderId),
-    );
+    return this.deliverDecision(businessId, decision);
   }
 
   /** PENDING_APPROVAL -> CANCELLED. Nothing was taken from stock yet. */
@@ -252,39 +384,140 @@ export class OrdersService {
     orderId: string,
     reason?: string,
   ): Promise<OrderView & { customerNotification: CustomerNotification }> {
-    const moved = await this.prisma.order.updateMany({
-      where: { id: orderId, businessId, status: 'PENDING_APPROVAL' },
-      data: {
-        status: 'CANCELLED',
-        cancelledAt: new Date(),
-        cancelReason: reason ?? null,
-      },
+    const decision = await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.order.updateMany({
+        where: { id: orderId, businessId, status: 'PENDING_APPROVAL' },
+        data: {
+          status: 'CANCELLED',
+          cancelledAt: new Date(),
+          cancelReason: reason ?? null,
+          version: { increment: 1 },
+        },
+      });
+      if (!moved.count) throw await this.whyNotPending(tx, businessId, orderId);
+      const saved = await tx.order.findFirst({
+        where: { id: orderId, businessId },
+        include: orderInclude,
+      });
+      return this.queueDecision(tx, businessId, orderResponse(saved!));
     });
-    if (moved.count === 0)
-      throw await this.whyNotPending(this.prisma, businessId, orderId);
-    return this.tellCustomer(
-      businessId,
-      await this.getOne(businessId, orderId),
-    );
+    return this.deliverDecision(businessId, decision);
   }
 
-  /**
-   * Sends the decision on WhatsApp. Never undoes it: if Meta refuses (for
-   * example after the 24-hour window) the app just sees "FAILED".
-   */
-  private async tellCustomer(businessId: string, order: OrderView) {
-    const message = await this.sender.send({
+  complete(businessId: string, orderId: string, userId: string) {
+    return this.finishApproved(businessId, orderId, userId);
+  }
+
+  async cancel(
+    businessId: string,
+    orderId: string,
+    userId: string,
+    dto: CancelOrderDto,
+  ) {
+    if (dto.confirmRestock !== true)
+      throw new AppHttpException(
+        ErrorCode.VALIDATION_ERROR,
+        HttpStatus.BAD_REQUEST,
+        'Explicit restock confirmation is required',
+      );
+    return this.finishApproved(businessId, orderId, userId, dto);
+  }
+
+  private async finishApproved(
+    businessId: string,
+    orderId: string,
+    userId: string,
+    cancellation?: CancelOrderDto,
+  ) {
+    const decision = await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.order.updateMany({
+        where: { id: orderId, businessId, status: 'IN_PROGRESS' },
+        data: cancellation
+          ? {
+              status: 'CANCELLED',
+              cancelledAt: new Date(),
+              cancelledByUserId: userId,
+              cancelReason: cancellation.reason ?? null,
+              version: { increment: 1 },
+            }
+          : {
+              status: 'COMPLETED',
+              completedAt: new Date(),
+              completedByUserId: userId,
+              version: { increment: 1 },
+            },
+      });
+      if (!moved.count) {
+        const found = await tx.order.findFirst({
+          where: { id: orderId, businessId },
+          select: { status: true },
+        });
+        if (!found) throw this.notFound();
+        throw new AppHttpException(
+          ErrorCode.ORDER_NOT_IN_PROGRESS,
+          HttpStatus.CONFLICT,
+          `The order is ${found.status}, not IN_PROGRESS`,
+        );
+      }
+      if (cancellation) {
+        const items = await tx.orderItem.findMany({
+          where: { businessId, orderId },
+          orderBy: [{ productId: 'asc' }, { variantId: 'asc' }],
+        });
+        for (const item of items)
+          await this.inventory.restoreForOrder(
+            tx,
+            { businessId, productId: item.productId, id: item.variantId },
+            item.quantity,
+            item.id,
+          );
+      }
+      const saved = await tx.order.findFirst({
+        where: { id: orderId, businessId },
+        include: orderInclude,
+      });
+      return this.queueDecision(tx, businessId, orderResponse(saved!));
+    });
+    return this.deliverDecision(businessId, decision);
+  }
+
+  private async queueDecision(
+    tx: Prisma.TransactionClient,
+    businessId: string,
+    order: OrderView,
+  ) {
+    const message = await this.sender.enqueue(tx, {
       businessId,
       conversationId: order.conversationId,
       senderType: 'OWNER',
       content: confirmationText(order),
-      aiMeta: { intent: 'ORDER_STATUS', orderId: order.id, source: 'backend' },
+      aiMeta: {
+        intent: 'ORDER_STATUS',
+        orderId: order.id,
+        orderStatus: order.status,
+        source: 'backend',
+      },
     });
-    const customerNotification: CustomerNotification =
-      message.status === 'FAILED' || message.status === 'PENDING'
-        ? message.status
-        : 'SENT';
-    return { ...order, customerNotification };
+    return { order, messageId: message.id };
+  }
+
+  private async deliverDecision(
+    businessId: string,
+    decision: { order: OrderView; messageId: string },
+  ) {
+    let customerNotification: CustomerNotification = 'PENDING';
+    try {
+      const message = await this.sender.deliver(businessId, decision.messageId);
+      customerNotification =
+        message.status === 'FAILED'
+          ? 'FAILED'
+          : ['SENT', 'DELIVERED', 'READ'].includes(message.status)
+            ? 'SENT'
+            : 'PENDING';
+    } catch {
+      // Already durably queued; the existing recovery worker can retry safely.
+    }
+    return { ...decision.order, customerNotification };
   }
 
   /**
@@ -330,6 +563,12 @@ export class OrdersService {
       select: { status: true },
     });
     if (!order) return this.notFound();
+    if (order.status === 'PENDING_APPROVAL')
+      return new AppHttpException(
+        ErrorCode.ORDER_VERSION_CONFLICT,
+        HttpStatus.CONFLICT,
+        'The order changed; reload it and retry with its current version',
+      );
     return new AppHttpException(
       ErrorCode.ORDER_NOT_PENDING,
       HttpStatus.CONFLICT,

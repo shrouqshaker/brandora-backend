@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   Param,
+  Patch,
   ParseUUIDPipe,
   Post,
   Query,
@@ -13,7 +14,9 @@ import type { Response } from 'express';
 import { AuthScope, CurrentUser, Identity } from '../auth/auth-policy';
 import { ApproveOrderDto } from './dto/approve-order.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
+import { EditOrderDto } from './dto/edit-order.dto';
 import { ListOrdersDto } from './dto/list-orders.dto';
+import { CancelOrderDto } from './dto/cancel-order.dto';
 import { RejectOrderDto } from './dto/reject-order.dto';
 import { OrdersService } from './orders.service';
 
@@ -55,6 +58,15 @@ export class OrdersController {
     return this.orders.getOne(businessId, orderId);
   }
 
+  @Patch(':orderId')
+  edit(
+    @Param('businessId', new ParseUUIDPipe()) businessId: string,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @Body() dto: EditOrderDto,
+  ) {
+    return this.orders.edit(businessId, orderId, dto);
+  }
+
   @Post(':orderId/approve')
   @HttpCode(200)
   approve(
@@ -68,7 +80,29 @@ export class OrdersController {
       orderId,
       user.id,
       dto.acceptCurrentPrices === true,
+      dto.expectedVersion,
     );
+  }
+
+  @Post(':orderId/complete')
+  @HttpCode(200)
+  complete(
+    @Param('businessId', new ParseUUIDPipe()) businessId: string,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @CurrentUser() user: Identity,
+  ) {
+    return this.orders.complete(businessId, orderId, user.id);
+  }
+
+  @Post(':orderId/cancel')
+  @HttpCode(200)
+  cancel(
+    @Param('businessId', new ParseUUIDPipe()) businessId: string,
+    @Param('orderId', new ParseUUIDPipe()) orderId: string,
+    @CurrentUser() user: Identity,
+    @Body() dto: CancelOrderDto,
+  ) {
+    return this.orders.cancel(businessId, orderId, user.id, dto);
   }
 
   @Post(':orderId/reject')

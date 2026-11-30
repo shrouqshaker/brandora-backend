@@ -29,6 +29,18 @@ const KEYS: Record<string, [string[], string[]]> = {
   get_variant_details: [['productId', 'variantId'], []],
   get_conversation_history: [['conversationId'], ['limit', 'offset']],
   get_business_info: [[], []],
+  confirm_customer_order: [
+    [],
+    [
+      'draftRevision',
+      'confirmationSnapshot',
+      'items',
+      'customerName',
+      'customerPhone',
+      'shippingAddress',
+      'notes',
+    ],
+  ],
 };
 
 @Injectable()
@@ -150,7 +162,7 @@ export class AiService {
     const limit = args.limit ?? 20,
       offset = args.offset ?? 0;
     if (
-      spec[1].length &&
+      spec[1].includes('limit') &&
       (!Number.isSafeInteger(limit) ||
         Number(limit) < 1 ||
         Number(limit) > 100 ||
@@ -177,6 +189,9 @@ export class AiService {
       const page = { limit: Number(limit), offset: Number(offset) };
       let data: unknown;
       switch (dto.tool) {
+        case 'confirm_customer_order':
+          data = await this.conversations.confirmCustomerOrder(m, args);
+          break;
         case 'get_products':
           data = await this.products.list(claims.businessId, page);
           break;
@@ -205,6 +220,7 @@ export class AiService {
             business: await this.businesses.get(claims.businessId),
             settings: await this.businesses.settings(claims.businessId),
             workingHours: await this.businesses.hours(claims.businessId),
+            faqs: await this.businesses.customerFaqs(claims.businessId),
           };
           break;
         case 'get_conversation_history':

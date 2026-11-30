@@ -54,21 +54,34 @@ tool reports 58 protected including internal AI, nine public and zero mismatches
 There are 19 committed migration directories and 20 Prisma models. These are
 repository inventories, not deployment or full-test results.
 
-The 2026-11-27 account/settings additions expand the current reviewed source and
+The 2026-11-27 account/settings additions expanded the reviewed source and
 compiled inventory to 75 routes: 65 JWT owner/identity routes, one separately
 guarded internal AI route, and nine public routes (66 protected including AI).
 The new account/settings suite compiles the real AppModule with synthetic
 persistence/cloud providers and disables background reply recovery. It exercises
 Argon2 password changes/session revocation, owner policies, FAQ tenant isolation,
 logo replacement/compensation, upload boundaries and authorization. There are
-22 source models and 20 migration directories including the new
+22 source models and 20 migration directories at that checkpoint, including the new
 migration. Schema-to-schema Prisma diff is offline; it does not test execution
 of migration SQL on PostgreSQL or authorize changing a deployed database.
 
-The 2026-11-29 dashboard adds one owner route (`GET
-/businesses/:businessId/dashboard`), so the compiled inventory is 76 routes: 66
-JWT owner/identity routes, one separately guarded internal AI route and nine
-public routes (67 protected including AI). It adds no migration and no model.
+The subsequent local Orders Phase 1 extension adds the pending-order PATCH route:
+76 routes, 66 JWT owner/identity routes, one separately guarded internal AI route,
+and nine public routes (67 protected including AI). It retains 22 models and
+adds migration directory 21 for order revisions and custom-price snapshots.
+The Orders regression suite uses mocked persistence and synthetic transaction
+fixtures; no PostgreSQL migration or real WhatsApp delivery is exercised by it.
+
+The Orders lifecycle/suggestion extension subsequently adds two owner endpoints:
+78 total, 69 protected including internal AI, nine public, 22 models and 22
+migration directories. Its explicit owned-localhost integration runner is
+`node --test verification/orders-lifecycle-postgres.cjs` (requires
+ORDERS_TEST_PG_ROOT and ORDERS_TEST_PG_PORT; verifies the server data directory).
+See [Orders lifecycle and client contracts](orders-lifecycle-and-suggestions.md).
+
+The 2026-11-30 dashboard adds one owner route (`GET
+/businesses/:businessId/dashboard`): 79 routes, 70 protected including internal
+AI, nine public. It adds no migration and no model.
 `npm run test:dashboard:postgres` checks the numbers on a disposable local
 PostgreSQL; see [dashboard API](dashboard-api.md#verification).
 

@@ -65,10 +65,16 @@ describe('Backend AI integration: real guards/controllers, synthetic persistence
     current: jest.fn(),
     historyBefore: jest.fn(),
     saveReply: jest.fn(),
+    confirmCustomerOrder: jest.fn(),
   };
   const products = { list: jest.fn(), get: jest.fn() };
   const variants = { list: jest.fn(), get: jest.fn() };
-  const businesses = { get: jest.fn(), settings: jest.fn(), hours: jest.fn() };
+  const businesses = {
+    get: jest.fn(),
+    settings: jest.fn(),
+    hours: jest.fn(),
+    customerFaqs: jest.fn(),
+  };
   const prisma = {
     user: { findUnique: jest.fn() },
     authSession: { findUnique: jest.fn() },
@@ -199,6 +205,7 @@ describe('Backend AI integration: real guards/controllers, synthetic persistence
     businesses.get.mockResolvedValue({ id: businessId, name: 'Store' });
     businesses.settings.mockResolvedValue({ acceptsCash: true });
     businesses.hours.mockResolvedValue([]);
+    businesses.customerFaqs.mockResolvedValue([]);
     store.historyBefore.mockImplementation(async (_m, limit, offset) => ({
       businessId,
       customerId,
@@ -320,6 +327,44 @@ describe('Backend AI integration: real guards/controllers, synthetic persistence
     expect((await tool('get_products', args)).status).toBe(400);
     expect(products.list).not.toHaveBeenCalled();
   });
+  it('dispatches confirmation only within the signed customer message scope', async () => {
+    const result = {
+      created: true,
+      orderId: productId,
+      status: 'PENDING_APPROVAL',
+      total: '30.30',
+    };
+    store.confirmCustomerOrder.mockResolvedValue(result);
+    const args = {
+      draftRevision: 1,
+      confirmationSnapshot: '0'.repeat(64),
+      items: [{ productId, variantId, quantity: 3 }],
+      customerName: 'Synthetic Customer',
+      customerPhone: '201000000001',
+      shippingAddress: 'Synthetic street, Cairo',
+      notes: null,
+    };
+    expect((await tool('confirm_customer_order', args)).body).toEqual({
+      tool: 'confirm_customer_order',
+      data: result,
+    });
+    expect(store.confirmCustomerOrder).toHaveBeenCalledWith(anchor, args);
+    store.confirmCustomerOrder.mockClear();
+    expect(
+      (
+        await tool('confirm_customer_order', {
+          ...args,
+          businessId: otherBusiness,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await tool('confirm_customer_order', args, context(), 'Bearer invalid'))
+        .status,
+    ).toBe(401);
+    expect(store.confirmCustomerOrder).not.toHaveBeenCalled();
+  });
+
   it('dispatches the six read-only tools through existing scoped services', async () => {
     expect((await tool('get_products')).body.data.items).toEqual([]);
     expect(products.list).toHaveBeenCalledWith(businessId, {
@@ -350,7 +395,9 @@ describe('Backend AI integration: real guards/controllers, synthetic persistence
       business: { id: businessId },
       settings: { acceptsCash: true },
       workingHours: [],
+      faqs: [],
     });
+    expect(businesses.customerFaqs).toHaveBeenCalledWith(businessId);
     expect(
       (await tool('get_conversation_history', { conversationId })).body.data
         .items,
@@ -472,7 +519,6 @@ describe('Backend AI integration: real guards/controllers, synthetic persistence
   });
   it.each([
     { ...response, price: '9.00' },
-    { ...response, orderCandidate: { sourceMessageId: messageId } },
     { ...response, intent: 'CONFIRMED_ORDER' },
     { ...response, intent: ['INQUIRY'] },
   ])(

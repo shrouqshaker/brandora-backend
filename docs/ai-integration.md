@@ -72,37 +72,41 @@ Service values are printable non-whitespace ASCII, 32–4096 characters. AI_BASE
 is an HTTPS origin or explicit HTTP loopback, without userinfo/path/query/fragment.
 Redirects are rejected. Invalid/disabled settings fail closed with a safe 503.
 
-Internal tools are read-only and scoped from signed context, never a model-supplied
-businessId. Arguments have exact required/optional keys and strict UUID/number
-validation; unknown keys, URLs and write tools are rejected.
+The six read tools are scoped from signed context, never a model-supplied
+businessId. The additional `confirm_customer_order` operation can only create a
+validated `PENDING_APPROVAL` order from a persisted customer-confirmed draft.
+See [Customer checkout](customer-checkout-ai.md). Arguments have exact
+required/optional keys and strict validation; unrelated writes are rejected.
 
-| Backend tool             | Scope / input                                                                  |
-| ------------------------ | ------------------------------------------------------------------------------ |
-| get_products             | Signed Business; optional numeric limit/offset.                                |
-| get_product_details      | Scoped productId.                                                              |
-| get_product_variants     | Scoped productId; optional numeric limit/offset.                               |
-| get_variant_details      | Scoped productId and variantId.                                                |
-| get_conversation_history | Same signed conversationId; optional numeric limit/offset.                     |
-| get_business_info        | Signed Business profile, settings and working hours; compatibility capability. |
+| Backend tool             | Scope / input                                                              |
+| ------------------------ | -------------------------------------------------------------------------- |
+| get_products             | Signed Business; optional numeric limit/offset.                            |
+| get_product_details      | Scoped productId.                                                          |
+| get_product_variants     | Scoped productId; optional numeric limit/offset.                           |
+| get_variant_details      | Scoped productId and variantId.                                            |
+| get_conversation_history | Same signed conversationId; optional numeric limit/offset.                 |
+| get_business_info        | Signed Business profile, settings/policies, working hours and active FAQs. |
 
-The Backend supports all six. The separate canonical AI consumer's recorded
-five-tool allowlist excludes get_business_info; expanding its negotiated use
-requires alignment, not an assumption based on Backend availability. Contexts
+The Backend supports all six. The exact get_business_info aggregate is published
+in [Business AI integration](business-ai-integration.md). The external AI consumer
+must support this tool and typed response; its current allowlist/deployment is not
+verified by this Backend-only task. Contexts
 can be reused for several reads during their lifetime; this is not durable
-anti-replay authorization or permission to write.
+anti-replay authorization. Checkout replays use persisted draft validation,
+conversation locking and database uniqueness, rather than token freshness alone.
 
 ## Limits and response validation
 
-| Backend boundary        | Implemented limit                                                              |
-| ----------------------- | ------------------------------------------------------------------------------ |
-| Source customer text    | 2,000 Unicode code points; nonblank persisted CUSTOMER/TEXT only.              |
-| Outbound AI operation   | 30 seconds including body reads; no automatic provider retry.                  |
-| AI response JSON        | 65,536 serialized bytes; exactly intent/reply/requiresReview/orderCandidate.   |
-| Accepted intent         | INQUIRY, PURCHASE_INTENT or OTHER; CONFIRMED_ORDER is rejected at runtime.     |
-| Accepted reply          | Nonblank; at most 20,000 code points before outbound-message handling.         |
-| Candidate               | Must be null; no AI write tool creates/approves an order.                      |
-| Internal data response  | At most 131,072 serialized bytes; pagination limit 1–100, default 20/0.        |
-| Stored outbound message | At most 4,096 code points; longer AI replies use ellipsis/truncation metadata. |
+| Backend boundary        | Implemented limit                                                               |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| Source customer text    | 2,000 Unicode code points; nonblank persisted CUSTOMER/TEXT only.               |
+| Outbound AI operation   | 30 seconds including body reads; no automatic provider retry.                   |
+| AI response JSON        | 65,536 bytes; four original fields plus optional orderDraft / confirmedOrder.   |
+| Accepted intent         | INQUIRY, PURCHASE_INTENT, OTHER; CONFIRMED_ORDER only with confirmedOrder.      |
+| Accepted reply          | Nonblank; at most 20,000 code points before outbound-message handling.          |
+| Candidate               | Null or validated read-only suggestion; never an actual order or write command. |
+| Internal data response  | At most 131,072 serialized bytes; pagination limit 1–100, default 20/0.         |
+| Stored outbound message | At most 4,096 code points; longer AI replies use ellipsis/truncation metadata.  |
 
 Previously recorded AI-side budgets were a 25-second total deadline, five seconds
 per Backend call, at most twelve request-local calls, retrieval bounds of eight
