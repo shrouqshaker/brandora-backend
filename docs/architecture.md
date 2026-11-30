@@ -27,7 +27,7 @@ deployment or delivery. AI and WhatsApp are disabled by default. See
 ## Modules and providers
 
 `AppModule` composes the modules below and a global ConfigModule. The current
-source contains 17 module files, including AppModule. Configuration validates a
+source contains 18 module files, including AppModule. Configuration validates a
 PostgreSQL DATABASE_URL and PORT; JWT configuration has separate startup checks.
 
 | Module               | Responsibility / important dependencies                                                                                             |
@@ -48,6 +48,7 @@ PostgreSQL DATABASE_URL and PORT; JWT configuration has separate startup checks.
 | AiRepliesModule      | Automatic reply orchestration, recovery and owner notifications; uses AI, Conversations, Messages and WhatsAppSender modules.       |
 | WhatsAppModule       | Number linkage and signed inbound webhooks; invokes AiRepliesModule after persistence.                                              |
 | OrdersModule         | Owner order creation/approval/rejection and customer notification; uses Products, Variants, Inventory and WhatsAppSender modules.   |
+| DashboardModule      | Read-only owner KPIs, revenue trend and top products from approved orders (Africa/Cairo periods); uses PrismaModule only.           |
 
 Important injection bindings are:
 

@@ -13,7 +13,7 @@ npm run test:businesses
 
 `npm test` builds first (`prisma generate && nest build`), then runs Jest with
 `jest.config.cjs`. Discovery is limited to `verification/`; the current inventory
-contains 38 maintained `.spec.ts`/`.spec.cjs` files. The native Business HTTP
+contains 39 maintained `.spec.ts`/`.spec.cjs` files. The native Business HTTP
 runner is invoked by a Jest adapter; its subtest count is distinct from Jest's
 adapter count. `test:businesses` runs that native runner directly after building.
 
@@ -64,6 +64,13 @@ logo replacement/compensation, upload boundaries and authorization. There are
 22 source models and 20 migration directories including the new
 migration. Schema-to-schema Prisma diff is offline; it does not test execution
 of migration SQL on PostgreSQL or authorize changing a deployed database.
+
+The 2026-11-29 dashboard adds one owner route (`GET
+/businesses/:businessId/dashboard`), so the compiled inventory is 76 routes: 66
+JWT owner/identity routes, one separately guarded internal AI route and nine
+public routes (67 protected including AI). It adds no migration and no model.
+`npm run test:dashboard:postgres` checks the numbers on a disposable local
+PostgreSQL; see [dashboard API](dashboard-api.md#verification).
 
 ## Real PostgreSQL verification
 
