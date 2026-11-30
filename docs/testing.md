@@ -13,7 +13,7 @@ npm run test:businesses
 
 `npm test` builds first (`prisma generate && nest build`), then runs Jest with
 `jest.config.cjs`. Discovery is limited to `verification/`; the current inventory
-contains 38 maintained `.spec.ts`/`.spec.cjs` files. The native Business HTTP
+contains 39 maintained `.spec.ts`/`.spec.cjs` files. The native Business HTTP
 runner is invoked by a Jest adapter; its subtest count is distinct from Jest's
 adapter count. `test:businesses` runs that native runner directly after building.
 
@@ -78,6 +78,12 @@ migration directories. Its explicit owned-localhost integration runner is
 `node --test verification/orders-lifecycle-postgres.cjs` (requires
 ORDERS_TEST_PG_ROOT and ORDERS_TEST_PG_PORT; verifies the server data directory).
 See [Orders lifecycle and client contracts](orders-lifecycle-and-suggestions.md).
+
+The 2026-11-30 dashboard adds one owner route (`GET
+/businesses/:businessId/dashboard`): 79 routes, 70 protected including internal
+AI, nine public. It adds no migration and no model.
+`npm run test:dashboard:postgres` checks the numbers on a disposable local
+PostgreSQL; see [dashboard API](dashboard-api.md#verification).
 
 ## Real PostgreSQL verification
 

@@ -13,6 +13,7 @@ import { CustomersModule } from './customers/customers.module';
 import { ConversationsModule } from './conversations/conversations.module';
 import { WhatsAppModule } from './whatsapp/whatsapp.module';
 import { OrdersModule } from './orders/orders.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 
 @Module({
   controllers: [AppLinksController],
@@ -43,6 +44,7 @@ import { OrdersModule } from './orders/orders.module';
     ConversationsModule,
     WhatsAppModule,
     OrdersModule,
+    DashboardModule,
   ],
 })
 export class AppModule {}

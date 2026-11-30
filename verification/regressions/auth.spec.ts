@@ -327,8 +327,8 @@ describe('Complete controller authorization policy inventory', () => {
         'WhatsAppWebhookController.receive', // Meta: HMAC signature
       ]).toContain(label);
   });
-  it('covers 78 endpoints including account updates, owner settings, FAQs, logos and existing boundaries', () => {
-    expect(routes).toHaveLength(78);
+  it('covers 79 endpoints including account updates, owner settings, FAQs, logos and existing boundaries', () => {
+    expect(routes).toHaveLength(79);
     expect(routes.filter((route) => route.scope === 'public')).toHaveLength(10);
   });
 });
