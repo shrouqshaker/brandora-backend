@@ -67,6 +67,12 @@ export class CreateProductDto extends ProductMetadataDto {
 }
 
 export class UpdateProductDto extends ProductMetadataDto {
+  @Allow()
+  @Transform(
+    ({ obj }: { obj: Record<string, unknown> }) => obj.newOptionDefaults,
+  )
+  newOptionDefaults?: unknown;
+
   @ValidateIf((_o, v) => v !== undefined)
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,

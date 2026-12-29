@@ -50,7 +50,8 @@ does not create a new combination. Inactive combinations and non-null SKUs remai
 reserved; SKU is unique across the Business, not merely one Product.
 
 Option edits validate all existing Variants, including inactive ones. Do not
-silently remove/rename selections or infer a simple/configurable conversion.
+silently remove/rename selections. A newly added option completes every existing
+Variant with `Unspecified`, or with the value sent in `newOptionDefaults`.
 Attributes are bounded JSON objects (16,384 UTF-8 bytes, at most ten nesting
 levels), not arbitrary provider or internal fields.
 

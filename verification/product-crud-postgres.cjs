@@ -310,12 +310,90 @@ async function main() {
     409,
     'PRODUCT_OPTIONS_IN_USE',
   );
+  // New options complete existing variants, active or not, in the same request.
+  const unspecified = 'Unspecified';
+  const extended = await call(
+    'post',
+    products(a),
+    { name: 'Extended', basePrice: '10.00', options: { Size: ['M', 'L'] } },
+    201,
+  );
+  const extendedVariants = [];
+  for (const Size of ['M', 'L'])
+    extendedVariants.push(
+      await call(
+        'post',
+        variants(extended.id),
+        { optionValues: { Size } },
+        201,
+      ),
+    );
+  await call(
+    'delete',
+    `${variants(extended.id)}/${extendedVariants[1].id}`,
+    undefined,
+    204,
+  );
+  const filled = await call(
+    'patch',
+    productPath(extended.id),
+    { options: { Size: ['M', 'L'], Color: ['Black', 'White'] } },
+    200,
+  );
+  assert.deepEqual(filled.options.Color, ['Black', 'White', unspecified]);
+  assert.deepEqual(
+    Object.fromEntries(filled.variants.map((x) => [x.id, x.optionValues])),
+    {
+      [extendedVariants[0].id]: { Size: 'M', Color: unspecified },
+      [extendedVariants[1].id]: { Size: 'L', Color: unspecified },
+    },
+  );
   await call(
     'patch',
-    productPath(simple.id),
-    { options: { Arbitrary: ['x'] } },
+    productPath(extended.id),
+    { options: { Size: ['M', 'L'], Color: ['Black', 'White'] } },
     409,
     'PRODUCT_OPTIONS_IN_USE',
+  );
+  const chosen = await call(
+    'patch',
+    productPath(extended.id),
+    {
+      options: { ...filled.options, Fabric: ['Cotton'] },
+      newOptionDefaults: { Fabric: 'Cotton' },
+    },
+    200,
+  );
+  assert.deepEqual(chosen.options.Fabric, ['Cotton']);
+  for (const newOptionDefaults of [{ Size: 'L' }, { Pattern: 'Dots' }])
+    await call(
+      'patch',
+      productPath(extended.id),
+      {
+        options: { ...chosen.options, Pattern: ['Plain'] },
+        newOptionDefaults,
+      },
+      400,
+      'VALIDATION_ERROR',
+    );
+  await call(
+    'patch',
+    productPath(extended.id),
+    { newOptionDefaults: { Pattern: 'Plain' } },
+    400,
+    'VALIDATION_ERROR',
+  );
+  const converted = await call('post', products(a), { name: 'Converted' }, 201);
+  assert.deepEqual(
+    (
+      await call(
+        'patch',
+        productPath(converted.id),
+        { options: { Arbitrary: ['x'] } },
+        200,
+      )
+    ).variants[0].optionValues,
+    { Arbitrary: unspecified },
   );
   const transition = await call(
     'post',
@@ -465,13 +543,6 @@ async function main() {
   assert.equal(
     await prisma.productVariant.count({ where: { productId: simple.id } }),
     1,
-  );
-  await call(
-    'patch',
-    productPath(simple.id),
-    { options: { Size: ['M'] } },
-    409,
-    'PRODUCT_OPTIONS_IN_USE',
   );
   const repeatedActivation = await Promise.all([
     http.patch(defaultPath).send({ isActive: true }),

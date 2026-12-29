@@ -6,6 +6,8 @@ import { Prisma } from '../generated/prisma/client';
 export type ProductOptions = Record<string, string[]>;
 export type VariantOptions = Record<string, string>;
 export const MAX_OPTION_BYTES = 1500;
+/** Stored on existing variants when an option is added after they were created. */
+export const UNSPECIFIED_OPTION_VALUE = 'Unspecified';
 
 export function invalid(
   message: string,
@@ -121,6 +123,54 @@ export function variantOptions(
       ErrorCode.VARIANT_OPTIONS_INVALID,
     );
   return result;
+}
+
+/** Optional values the client chose for existing variants in newly added options. */
+export function optionDefaults(
+  value: unknown,
+  current: ProductOptions,
+  proposed: ProductOptions,
+): VariantOptions {
+  if (!plainObject(value)) invalid('newOptionDefaults must be a JSON object');
+  const result: VariantOptions = Object.create(null) as VariantOptions;
+  for (const [rawKey, rawValue] of Object.entries(value)) {
+    const key = text(rawKey, 60);
+    const selected = text(rawValue, 100);
+    if (Object.hasOwn(current, key) || !Object.hasOwn(proposed, key))
+      invalid('Defaults are allowed only for newly added options');
+    if (!proposed[key].includes(selected))
+      invalid('A default must be one of the new option values');
+    result[key] = selected;
+  }
+  return result;
+}
+
+/** Values that existing variants need for options they were created without. */
+export function unspecifiedDefaults(
+  current: ProductOptions,
+  proposed: ProductOptions,
+): VariantOptions {
+  const defaults: VariantOptions = Object.create(null) as VariantOptions;
+  for (const key of Object.keys(proposed))
+    if (!Object.hasOwn(current, key)) defaults[key] = UNSPECIFIED_OPTION_VALUE;
+  return defaults;
+}
+
+/** Adds the unspecified value to a new option when existing variants use it. */
+export function withUnspecified(
+  proposed: ProductOptions,
+  defaults: VariantOptions,
+): ProductOptions {
+  return productOptions(
+    Object.fromEntries(
+      Object.entries(proposed).map(([key, values]) => [
+        key,
+        Object.hasOwn(defaults, key) && !values.includes(defaults[key])
+          ? [...values, defaults[key]]
+          : values,
+      ]),
+    ),
+  );
 }
 
 export function attributes(value: unknown): Prisma.InputJsonObject {
