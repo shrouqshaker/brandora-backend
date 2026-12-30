@@ -3,8 +3,12 @@ import { validateSync } from 'class-validator';
 import {
   attributes,
   MAX_OPTION_BYTES,
+  optionDefaults,
   productOptions,
+  UNSPECIFIED_OPTION_VALUE,
+  unspecifiedDefaults,
   variantOptions,
+  withUnspecified,
 } from '../../src/products/product-validation';
 import {
   CreateProductDto,
@@ -135,6 +139,43 @@ describe('Product/Variant dynamic option policy', () => {
     expect(() => attributes({ bad: undefined })).toThrow();
     expect(() => attributes({ bad: Infinity })).toThrow();
   });
+});
+
+describe('Options added to a product that already has variants', () => {
+  const current = productOptions({ Size: ['M', 'L'] });
+  const proposed = productOptions({
+    Size: ['M', 'L'],
+    Color: ['Black', 'White'],
+  });
+  it('fills only the new option and allows the unspecified value in it', () => {
+    const defaults = unspecifiedDefaults(current, proposed);
+    expect({ ...defaults }).toEqual({ Color: UNSPECIFIED_OPTION_VALUE });
+    const options = withUnspecified(proposed, defaults);
+    expect({ ...options }).toEqual({
+      Size: ['M', 'L'],
+      Color: ['Black', 'White', UNSPECIFIED_OPTION_VALUE],
+    });
+    expect({ ...variantOptions({ Size: 'M', ...defaults }, options) }).toEqual({
+      Size: 'M',
+      Color: UNSPECIFIED_OPTION_VALUE,
+    });
+  });
+  it('changes nothing when no option is new', () => {
+    const defaults = unspecifiedDefaults(proposed, proposed);
+    expect({ ...defaults }).toEqual({});
+    expect({ ...withUnspecified(proposed, defaults) }).toEqual({ ...proposed });
+  });
+  it('accepts a chosen value from the new option', () => {
+    expect({
+      ...optionDefaults({ ' Color ': ' Black ' }, current, proposed),
+    }).toEqual({ Color: 'Black' });
+  });
+  it.each([null, [], { Size: 'M' }, { Fabric: 'x' }, { Color: 'Pink' }])(
+    'rejects invalid chosen values %#',
+    (value) => {
+      expect(() => optionDefaults(value, current, proposed)).toThrow();
+    },
+  );
 });
 
 describe('New DTO boundaries', () => {

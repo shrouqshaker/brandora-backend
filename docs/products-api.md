@@ -174,11 +174,22 @@ not a query per product.
 
 Before accepting changed options, validate **all** existing variants, including
 inactive ones. Invalidating any combination returns 409 PRODUCT_OPTIONS_IN_USE;
-nothing is deleted, rewritten or partially updated. Expanding allowed values is
-permitted if every existing combination stays valid.
+nothing is deleted or partially updated. Expanding allowed values is permitted if
+every existing combination stays valid.
 
-- Simple to configurable: rejected while the existing `{}` default variant exists,
-  even if it is inactive. No implicit conversion or purge workflow is provided.
+Adding a **new option name** to a product with variants completes every existing
+variant, including inactive ones, in the same transaction. Each gets the value
+`Unspecified` (unspecified) for the new option, and that value is appended to the
+option's allowed values. IDs, prices, SKUs and stock do not change. Set the real
+value later with a Variant PATCH. `Unspecified` can be removed from the definition
+once no variant uses it. A product without variants stores options as sent.
+
+PATCH may include `newOptionDefaults` with `options` to choose another value for
+existing variants, for example `{ "Color": "Black" }`. Only newly added options and
+their allowed values are accepted; otherwise 400 VALIDATION_ERROR.
+
+- Simple to configurable: the existing `{}` default variant is completed the same
+  way, even if it is inactive.
 - Configurable to simple: allowed when there are zero variants; creates the default
   variant atomically. Nonempty existing combinations prevent the change.
 - A legacy simple product without variants can acquire its default through an
@@ -230,8 +241,8 @@ reference or quantity is removed. PATCH with isActive=false has the same state
 effect. Deactivating the last active variant is deliberately allowed and makes
 the product ineligible for sale. Reactivate the same variant with PATCH
 isActive=true; a replacement with its reserved combination or SKU is rejected.
-Reads never recreate default variants. Inactive defaults still prevent an unsafe
-simple-to-configurable transition; no variant is deleted or rewritten automatically.
+Reads never recreate default variants. A simple-to-configurable transition completes
+inactive defaults too; no variant is deleted automatically.
 None of these lifecycle operations changes stock or creates inventory movements.
 
 ## Errors

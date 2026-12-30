@@ -14,9 +14,13 @@ import { productInclude, productResponse } from './product-presenter';
 import { colorOption } from './product-image-policy';
 import {
   attributes,
+  invalid,
+  optionDefaults,
   productOptions,
   requirePatch,
+  unspecifiedDefaults,
   variantOptions,
+  withUnspecified,
 } from './product-validation';
 
 @Injectable()
@@ -138,6 +142,8 @@ export class ProductsService {
     const data = this.metadata(dto);
     const proposed =
       dto.options === undefined ? undefined : productOptions(dto.options);
+    if (dto.newOptionDefaults !== undefined && proposed === undefined)
+      invalid('newOptionDefaults must be sent together with options');
     try {
       return await this.prisma.$transaction(
         async (tx) => {
@@ -154,11 +160,26 @@ export class ProductsService {
           if (proposed !== undefined) {
             const variants = await tx.productVariant.findMany({
               where: { businessId, productId: id },
-              select: { optionValues: true },
+              select: { id: true, optionValues: true },
             });
+            const current = productOptions(parent.options);
+            const chosen = optionDefaults(
+              dto.newOptionDefaults ?? {},
+              current,
+              proposed,
+            );
+            // Existing variants get the chosen value, or the unspecified one.
+            const defaults = variants.length
+              ? { ...unspecifiedDefaults(current, proposed), ...chosen }
+              : {};
+            const finalOptions = withUnspecified(proposed, defaults);
             for (const variant of variants) {
+              const completed = {
+                ...(variant.optionValues as Record<string, string>),
+                ...defaults,
+              };
               try {
-                variantOptions(variant.optionValues, proposed);
+                variantOptions(completed, finalOptions);
               } catch {
                 fail(
                   ErrorCode.PRODUCT_OPTIONS_IN_USE,
@@ -166,8 +187,13 @@ export class ProductsService {
                   'Proposed options invalidate an existing variant, including inactive variants',
                 );
               }
+              if (Object.keys(defaults).length)
+                await tx.productVariant.update({
+                  where: { id: variant.id, businessId, productId: id },
+                  data: { optionValues: completed },
+                });
             }
-            data.options = proposed;
+            data.options = finalOptions;
             // A formerly configurable product can become simple only with zero
             // variants. An existing {} combination is already its default.
             if (!Object.keys(proposed).length && !variants.length)

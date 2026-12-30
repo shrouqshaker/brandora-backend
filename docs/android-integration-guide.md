@@ -302,8 +302,12 @@ stock or approve an order. DELETE retains Variants/history and does not change s
 - Reserved keys `__proto__`, `constructor`, `prototype` are rejected by Product
   JSON boundary checks, including nested objects.
 - Option edits must retain validity of **all** existing Variants, including inactive
-  ones. Otherwise 409 PRODUCT_OPTIONS_IN_USE. No automatic deletion/rewrite exists.
-- Simple → configurable fails while its `{}` Default Variant exists, even inactive.
+  ones. Otherwise 409 PRODUCT_OPTIONS_IN_USE. No variant is deleted automatically.
+- A **new option name** is accepted when Variants exist. Every existing Variant,
+  including inactive ones, gets `Unspecified` for it in the same transaction, and that
+  value is added to the option's allowed values. Read `options` from the response.
+  Optional `newOptionDefaults` (`{ "Color": "Black" }`) sets another allowed value.
+- Simple → configurable works the same way: the `{}` Default Variant is completed.
   Configurable → simple is allowed only when retained combinations permit it; with
   zero Variants, PATCH options `{}` creates the Default Variant atomically.
 - Legacy simple Products without a Variant are not silently backfilled. Explicit
